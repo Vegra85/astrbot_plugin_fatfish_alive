@@ -1,0 +1,15 @@
+# 要装了真 AstrBot 才跑得起来的单测（后一半用真 main + 假 AstrBot 上下文）：
+# CI 的单测任务不装 AstrBot，跳过这几个；e2e 任务装了 AstrBot 4.29.4 / 4.30.0b2，在那儿跑
+# 本地有装了 AstrBot 的 Python 时照常 python tests/xxx.py
+test_budget2.py
+test_checkup.py
+test_compat430.py
+test_errors.py
+test_fix_guard.py
+test_fix_main.py
+test_guard2.py
+test_guard3.py
+test_layers.py
+test_panel.py
+test_privacy.py
+test_spend.py
