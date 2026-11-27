@@ -1,0 +1,12 @@
+{
+  "views": {
+    "panel": {
+      "title": "Alive panel"
+    }
+  },
+  "pages": {
+    "panel": {
+      "title": "Alive panel"
+    }
+  }
+}

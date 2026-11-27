@@ -12,10 +12,43 @@ CONFIG_METADATA_3），各项为什么打架也是读源码查的：
   - @全体成员：waking_check 里 AtAll 不忽略就算唤醒
   - 群聊上下文：group_chat_context 每次叫模型把上次以后攒的（最多 group_message_max_cnt 条）都塞进去
   - @ 发送人 / 引用回复 / 分段回复：result_decorate/stage.py，发送前钩子之后才加 @、加引用、切段
+  - 显示思考内容（B5 alive-guard-01 / send-08）：result_decorate/stage.py（4.29.4 :289-315，4.30 :292-325）在发送前钩子之后
+    才把「思考: …」插到回复最前面，兜底拦不到；两版默认关（4.29.4 default.py:155、4.30 :161）。只提醒、不替用户关
+    （也不在发送前设 enable_reasoning：开了这项的人多半就是想所有平台都显示，WebUI 自己另有看思考的开关）
+  - 只 @ 机器人是否触发等待（B7 alive-rhythm-04 / alive-ux-01）：builtin_stars/astrbot/main.py handle_empty_mention（4.29.4 :41-127、
+    4.30 :42-135）—— 整条只有 @ 它时先用写死的提示让模型问一句「想聊什么」（need_reply 开着时），再 session_waiter(60) 等下一条；
+    等的是整个会话（DefaultSessionFilter = unified_msg_origin，群里就是整个群），这 60 秒里群里谁的下一句都被插上 @ 它重新投递。
+    两版默认都开（4.29.4 default.py:129-130、4.30 :135-136），WebUI 在「平台与消息 → 基本」。关掉以后光 @ 不带字 AstrBot 不叫模型
+    （agent_sub_stages/internal.py 没字没图没引用就跳过），群聊节奏改成只认这个人：他 60 秒内接着发的那句当成找它
+  - 自己分段（B10 alive-send-01）：活人感在最后一个发送前钩子里切好、前几段自己发；AstrBot 在钩子之后才做的几样会让它不接管
+    （result_decorate/stage.py：回复前缀加在第一个 Plain 上 :201-206、分段回复 :208-267、TTS :269-366、文转图 :368-412）——
+    「分段回复」开着 = 两边都想切（活人感让着 AstrBot，自己分段等于没开：冲突）；TTS、文转图、回复前缀 = 这一轮不切（建议）。
+    这几样只在 mods 带着 self_split=True 时才查（不带 = 关，老的调用方 / 单测照旧）；seg_off（劝开 AstrBot 分段）只在自己分段关着时报
+  - 引用不起作用（B10 alive-send-04）：「群里引用哪条」是「跟着 AstrBot 的引用回复」、AstrBot 的「引用回复」又关着 → 活人感的引用规则
+    一条都用不上。只在 mods 带着 send_live=True（发消息真在干活）时查
+  - （B12）工具调用（alive-send-09 / -13 / alive-guard-12）：「输出工具调用信息」开着 → 每调一次工具 AstrBot 直接 event.send
+    「🔨 调用工具: xxx」（4.29.4 astr_agent_run_util.py:237-244；4.30 agent_output.py:415），不经过发送前那一步（冲突）；
+    「合并 Agent 中间消息」关着、而且真注册了模型能调的工具（mods.tools > 0）→ 建议打开（AstrBot 自带：把「我去查一下」和答案并成一条，
+    4.29.4 astr_agent_run_util.py:102 / 4.30 astr_agent_runtime/runner.py:62；流式开着时它不管，不报）。过场白过滤不做（复核：
+    只能靠 4.29 私有的 _ACTIVE_AGENT_RUNNERS 认中间段、4.30 没有、还会吞真答案）
+  - （B12 alive-gather-06）第三方执行器（Dify / Coze / 百炼 / DeerFlow）：不走 on_waiting_llm_request（两版 third_party.py 只调
+    OnLLMRequestEvent）→ 攒一攒、免打扰、省 token 的拦截都不工作（冲突）。两版键名不一样（4.29.4 agent_runner.runner_type 不是 local；
+    4.30 agent.runtime 是 dify / coze / dashscope / deerflow）：不放进 keys（单测拿 4.29.4 的默认配置对 KEYS），放 vkeys、运行时两个都试
+  - （B12 alive-budget-10）悄悄花钱的：群聊上下文的图片转述（group_icl 开着、image_caption 开着、而且填了群聊图片转述模型才会转：
+    builtin_stars/astrbot/group_chat_context.py:58-65 —— 每张群图一次 text_chat，活人感和 AstrBot 的统计都记不到）；上下文压缩是
+    「由 LLM 压缩」而压缩模型留空（= 用对话模型；两版默认就是这样，所以只在今天真有对话记录被压缩 / 截断时报：mods.cut > 0；
+    键名同样两版不一样，放 vkeys）
+  - （B12 alive-guard-10）开着「报错私信 AstrBot 管理员」（mods.notify_admin）而「管理员 ID」里没有 QQ 号（默认 ["astrbot"]）→ 建议
+  - （B12 alive-send-09）自己分段没开时：文转图开着而打字刹车开着（长回复整条变图，没段可刹）、TTS 开着（回话变语音：没段可刹、
+    语音挂不了引用）→ 建议；自己分段开着时这两样照旧由 split_t2i / split_tts 报，不重复
 """
+
+import re
 
 LEVELS = ("冲突", "建议")  # 冲突 = 会打架（重复回、功能失效、漏出不该发的）；建议 = 不打架，但改了更好
 ICL_MANY = 200  # 群聊上下文一次带这么多条以上算太多
+THIRD_PARTY = {"dify": "Dify", "coze": "Coze", "dashscope": "阿里云百炼", "deerflow": "DeerFlow"}  # （B12）第三方执行器
+_QQ = re.compile(r"[1-9][0-9]{4,11}")  # admins_id 里像 QQ 号的（默认的「astrbot」是网页账号，不算）
 
 
 def _get(cfg, path, default=None):
@@ -73,11 +106,23 @@ RULES = {
         "where": "AstrBot 配置 → AI → 其他配置 →「流式输出」",
         "keys": ("provider_settings.streaming_response", "provider_settings.unsupported_streaming_strategy"),
     },
+    "display_reasoning": {
+        "level": "冲突",
+        "title": "「显示思考内容」开着",
+        "where": "AstrBot 配置 → AI → 其他配置 →「显示思考内容」",
+        "keys": ("provider_settings.display_reasoning_text",),
+    },
     "unique_session": {
         "level": "冲突",
         "title": "「隔离对话」开着",
         "where": "AstrBot 配置 → 平台与消息 → 基本 →「隔离对话」",
         "keys": ("platform_settings.unique_session",),
+    },
+    "empty_wait": {  # （B7 alive-rhythm-04 / alive-ux-01）
+        "level": "冲突",
+        "title": "「只 @ 机器人是否触发等待」开着",
+        "where": "AstrBot 配置 → 平台与消息 → 基本 →「只 @ 机器人是否触发等待」",
+        "keys": ("platform_settings.empty_mention_waiting", "platform_settings.empty_mention_waiting_need_reply"),
     },
     "wake_empty": {
         "level": "冲突",
@@ -137,15 +182,121 @@ RULES = {
             "platform_settings.segmented_reply.interval",
         ),
     },
+    # （B10 alive-send-01 / -04）自己分段、引用
+    "seg_both": {
+        "level": "冲突",
+        "title": "活人感的「自己分段」和 AstrBot 的「分段回复」都开着",
+        "where": "AstrBot 配置 → 扩展功能 → 分段回复 →「启用分段回复」",
+        "keys": ("platform_settings.segmented_reply.enable", "platform_settings.segmented_reply.only_llm_result"),
+    },
+    "split_tts": {
+        "level": "建议",
+        "title": "「语音回复」（TTS）开着，活人感不自己分段",
+        "where": "AstrBot 配置 → AI → 模型 →「语音回复」",
+        "keys": ("provider_tts_settings.enable", "provider_tts_settings.trigger_probability"),
+    },
+    "split_t2i": {
+        "level": "建议",
+        "title": "「文本转图像输出」开着，长回复活人感不切",
+        "where": "AstrBot 配置 → 扩展功能 → 文本转图像 →「文本转图像输出」",
+        "keys": ("t2i", "t2i_word_threshold"),
+    },
+    "split_prefix": {
+        "level": "建议",
+        "title": "「回复时的文本前缀」填了，活人感不自己分段",
+        "where": "AstrBot 配置 → 平台与消息 → 基本 →「回复时的文本前缀」",
+        "keys": ("platform_settings.reply_prefix",),
+    },
+    "quote_noop": {
+        "level": "建议",
+        "title": "活人感的引用现在不起作用",
+        "where": "活人感配置 → 发消息 →「群里引用哪条」",
+        "keys": ("platform_settings.reply_with_quote",),
+        "ref": "plugin:send.quote_mode",
+    },
+    # ───────── （B12）体检新加的几条 ─────────
+    "tool_status": {  # alive-send-09 / alive-send-13 / alive-guard-12（同一条，只实现一次）
+        "level": "冲突",
+        "title": "「输出工具调用信息」开着",
+        "where": "AstrBot 配置 → AI → 其他配置 →「输出工具调用信息」",
+        "keys": ("provider_settings.show_tool_use_status",),
+    },
+    "buffer_off": {  # alive-send-13
+        "level": "建议",
+        "title": "「合并 Agent 中间消息」没开，模型调工具时一问回好几条",
+        "where": "AstrBot 配置 → AI → 其他配置 →「合并 Agent 中间消息」",
+        "keys": ("provider_settings.buffer_intermediate_messages",),
+    },
+    "third_party": {  # alive-gather-06：两版键名不一样 → vkeys（运行时两个都试，4.30 的先）
+        "level": "冲突",
+        "title": "Agent 执行器是第三方的（Dify / Coze / 百炼 / DeerFlow）",
+        "where": "AstrBot 配置 → AI → Agent 执行方式 →「执行器」",
+        "keys": (),
+        "vkeys": {"4.29": ("agent_runner.runner_type",), "4.30": ("agent.runtime",)},
+    },
+    "image_caption": {  # alive-budget-10
+        "level": "建议",
+        "title": "群聊上下文的「自动理解图片」开着：每张群图都多调一次模型",
+        "where": "AstrBot 配置 → 扩展功能 → 群聊上下文感知 →「自动理解图片」",
+        "keys": ("provider_ltm_settings.image_caption", "provider_ltm_settings.image_caption_provider_id",
+                 "provider_ltm_settings.group_icl_enable"),
+    },
+    "compress_llm": {  # alive-budget-10：两版键名不一样 → vkeys（第一个是压缩策略、第二个是压缩模型）
+        "level": "建议",
+        "title": "上下文压缩用的是对话模型",
+        "where": "AstrBot 配置 → AI → 上下文管理策略 →「压缩模型」",
+        "keys": (),
+        "vkeys": {
+            "4.29": ("agent_runner.config.compression.overflow_strategy", "agent_runner.config.compression.provider_id"),
+            "4.30": ("agent.config.compression.overflow_strategy", "agent.config.compression.provider_id"),
+        },
+    },
+    "admin_qq": {  # alive-guard-10
+        "level": "建议",
+        "title": "开着「报错私信 AstrBot 管理员」，可「管理员 ID」里没有 QQ 号",
+        "where": "AstrBot 配置 → 访问控制 → 管理员 →「管理员 ID」",
+        "keys": ("admins_id",),
+    },
+    "t2i_long": {  # alive-send-09（自己分段开着时由 split_t2i 报）
+        "level": "建议",
+        "title": "「文本转图像输出」开着，长回复的打字刹车没段可刹",
+        "where": "AstrBot 配置 → 扩展功能 → 文本转图像 →「文本转图像输出」",
+        "keys": ("t2i", "t2i_word_threshold"),
+    },
+    "tts_on": {  # alive-send-09（自己分段开着时由 split_tts 报）
+        "level": "建议",
+        "title": "「语音回复」（TTS）开着：变成语音的那几轮，刹车和引用都管不到",
+        "where": "AstrBot 配置 → AI → 模型 →「语音回复」",
+        "keys": ("provider_tts_settings.enable", "provider_tts_settings.trigger_probability"),
+    },
 }
+# 体检（B12）的「去哪改」后面带上键名（统一做法三.2：WebUI 的菜单名两版不一样，键名能搜）：默认是 keys 的第一个，这几条另指
+SHOW_KEY = {
+    "icl_many": "provider_ltm_settings.group_message_max_cnt",
+    "seg_slow": "platform_settings.segmented_reply.interval",
+    "image_caption": "provider_ltm_settings.image_caption",
+}
+RULES["quote_raw"]["ref"] = "plugin:send.quote_mode"  # 这两条改的是活人感自己的配置（体检的 ref 指过去）
 KEYS = sorted({k for r in RULES.values() for k in r["keys"]})
+# （B12）两版键名不一样的：{规则: {"4.29": (键…), "4.30": (键…)}}（单测拿装好的两版默认配置各对一遍）
+VKEYS = {rid: r["vkeys"] for rid, r in RULES.items() if r.get("vkeys")}
 
 
-def _hit(rid, now, why, fix):
+def _vget(cfg, rid, i=0):
+    """按版本取的键（RULES[rid]["vkeys"]）：两个都试（4.30 的先，老配置里残留的 agent_runner 不算数）→ (值, 哪一版 / "")"""
+    for ver in ("4.30", "4.29"):
+        ks = VKEYS[rid][ver]
+        v = _get(cfg, ks[i]) if i < len(ks) else None
+        if v is not None:
+            return v, ver
+    return None, ""
+
+
+def _hit(rid, now, why, fix, level=None):
     r = RULES[rid]
     return {
         "id": rid,
-        "level": r["level"],
+        "level": level or r["level"],
         "title": r["title"],
         "where": r["where"],
         "now": now,
@@ -156,10 +307,14 @@ def _hit(rid, now, why, fix):
 
 def check(cfg, mods=None):
     """一份 AstrBot 配置 → 查出来的 [{id, level, title, where, now, why, fix}]（冲突在前）。
-    mods：活人感这边哪些开着 {"rhythm", "gather", "send", "guard": bool, "typing_human", "typing_brake": bool, "quote_mode": str}
+    mods：活人感这边哪些开着 {"rhythm", "gather", "send", "guard": bool, "typing_human", "typing_brake": bool, "quote_mode": str,
+    "no_stream": bool（B4：活人感管的那几轮会自动关流式；不给 = 不会），
+    "rhythm_live", "gather_live": bool（B7：真在干活 = 开着、而且没在给同类插件让路；不给 = 跟 rhythm / gather 一样），
+    "self_split": bool（B10：自己分段开着、没给分段插件让路；不给 = 关），"send_live": bool（B10：发消息真在干活；不给 = 不报「引用不起作用」）}
     —— 活人感那块关着的，跟它打架的那项就不报（比如群聊节奏关了，AstrBot 的主动回复就不算抢）"""
     m = dict(mods or {})
     rhythm, gather, send, guard = (bool(m.get(k, True)) for k in ("rhythm", "gather", "send", "guard"))
+    rhythm_live, gather_live = bool(m.get("rhythm_live", rhythm)), bool(m.get("gather_live", gather))
     out = []
 
     ar = _get(cfg, "provider_ltm_settings.active_reply", {}) or {}
@@ -176,12 +331,33 @@ def check(cfg, mods=None):
 
     strat = str(_get(cfg, "provider_settings.unsupported_streaming_strategy", "realtime_segmenting") or "")
     if (guard or rhythm or send) and _on(_get(cfg, "provider_settings.streaming_response")) and strat != "turn_off":
+        if m.get("no_stream"):  # （B4 alive-C1）活人感管的那几轮自动关流式（只改那一轮）：不再算冲突
+            hit = _hit(
+                "streaming",
+                "开（已自动处理：活人感管的那几轮不走流式）",
+                "被 @ / 私聊、群聊节奏决定接的那几轮，活人感按轮改成整段生成完再发（只改那一轮、不改你的设置），"
+                "兜底、[[不说]]、发消息照常管得到；别的插件自己发起的那几轮照旧边生成边发。",
+                "不用改；想全部整段发，就把「流式输出」关掉。",
+                level="建议",
+            )
+            hit["handled"] = True  # （B12）体检里这一条算「正常」：已经自动处理了
+            out.append(hit)
+        else:
+            out.append(_hit(
+                "streaming",
+                "开（QQ 不支持流式，按「实时分段回复」边生成边发）",
+                "边生成边直接发出去，不经过「发送前」那一步：兜底拦不到报错和英文草稿，"
+                "群聊节奏「想了想不说」的 [[不说]] 会原样发到群里，发消息模块（引用 / 打字节奏 / 刹车 / 叫停）也都管不到。",
+                "关掉；或者把「不支持流式回复的平台」选成「关闭流式回复」。",
+            ))
+
+    if guard and _on(_get(cfg, "provider_settings.display_reasoning_text")):
         out.append(_hit(
-            "streaming",
-            "开（QQ 不支持流式，按「实时分段回复」边生成边发）",
-            "边生成边直接发出去，不经过「发送前」那一步：兜底拦不到报错和英文草稿，"
-            "群聊节奏「想了想不说」的 [[不说]] 会原样发到群里，发消息模块（引用 / 打字节奏 / 刹车 / 叫停）也都管不到。",
-            "关掉；或者把「不支持流式回复的平台」选成「关闭流式回复」。",
+            "display_reasoning",
+            "开（模型带思考时，QQ 里每条回复前面先挂一段「思考: …」）",
+            "AstrBot 在所有发送前的钩子跑完以后，才把模型的思考插到回复最前面：兜底去思考那一步管不到，"
+            "群里每条回话都带着一大段思考（开着 AstrBot 的「分段回复」还会被切成好几条发出去）。",
+            "关掉。只想在 WebUI 里看思考的话，WebUI 对话框自己有显示思考的开关，不用开这一项。",
         ))
 
     if (rhythm or send) and _on(_get(cfg, "platform_settings.unique_session")):
@@ -191,6 +367,20 @@ def check(cfg, mods=None):
             "活人感按「一个群一个会话」算：开着时群里引用看不到别人插过话、打字刹车数不到群里又来了几句、"
             "冷场试探 / 收尾那句记进的对话记录谁也看不到；AstrBot 的群聊上下文也变成每人一份，它接话时不知道别人在聊什么。",
             "关掉（群里大家共用一份对话记录，像一个人在群里聊天）。",
+        ))
+
+    # （B7 alive-rhythm-04 / alive-ux-01）只 @ 一下就按群等 60 秒：键没有（老配置）不报，AstrBot 读配置时会补上默认值
+    if (rhythm_live or gather_live) and _on(_get(cfg, "platform_settings.empty_mention_waiting")):
+        reply = _on(_get(cfg, "platform_settings.empty_mention_waiting_need_reply", True))
+        out.append(_hit(
+            "empty_wait",
+            "开（AstrBot 默认就开）" + ("，还会先回一句" if reply else "，不回、只是等"),
+            "有人只 @ 它一下、没说话，AstrBot "
+            + ("先用写死的提示让模型问一句「想聊什么」，再" if reply else "")
+            + "等 60 秒：按群等、不是按人，这 60 秒里这个群任何人的下一句都会被改成在 @ 它 —— 它会去回别人、插别人的嘴，"
+            "省 token 也当成有人找它、一定回。",
+            "关掉。关掉后光 @ 不带字它不回，@ 它时带上话"
+            + ("；只 @ 了一下的那个人 60 秒内接着发的那句，群聊节奏照样当成在找它（只认他一个人）。" if rhythm_live else "。"),
         ))
 
     wp = _get(cfg, "wake_prefix", []) or []
@@ -246,28 +436,73 @@ def check(cfg, mods=None):
         out.append(_hit(
             "mention",
             "开",
-            "群里每句回话都 @ 那个人，连群聊节奏自己挑着接的那几句也 @，像在点名；活人感的发消息模块只管引用，管不到这个 @。",
-            "关掉；分清回谁交给引用（活人感 → 发消息 →「群里引用哪条」，默认跟着 AstrBot 的「回复时引用发送人消息」）。",
+            "群里每句回话都 @ 那个人，连群聊节奏自己挑着接的那几句也 @，像在点名；活人感的发消息模块只管引用"
+            "（自己分段时只把这个 @ 挪到第一段），管不到要不要 @。",
+            "关掉；分清回谁交给引用（活人感配置先打开「显示全部分组和高级项」→ 发消息 →「群里引用哪条」选「需要时才引用」）。",
         ))
 
     qm = str(m.get("quote_mode") or "smart")
-    if gather and _on(_get(cfg, "platform_settings.reply_with_quote")) and (not send or qm == "off"):
+    quote_on = _on(_get(cfg, "platform_settings.reply_with_quote"))
+    if gather and quote_on and (not send or qm == "off"):
         out.append(_hit(
             "quote_raw",
             "AstrBot「回复时引用发送人消息」开着；活人感" + ("发消息模块关着" if not send else "「群里引用哪条」是「不管」"),
             "AstrBot 引用的是触发这一轮的那条：攒一攒并了几条时，常常是他随手补的最后一句；私聊、一来一回也挂引用框。",
-            "选「跟着 AstrBot 的引用回复」（默认；发消息模块关着的话先打开「开启发消息这一块」）。",
+            "配置页先打开「显示全部分组和高级项」，选「需要时才引用」或「跟着 AstrBot 的引用回复」（发消息模块关着的话再打开「开启发消息这一块」）。",
+        ))
+    # （B10 alive-send-04）smart + AstrBot 引用关着：活人感的引用规则一条都用不上（升级上来的老配置存着 smart）
+    if send and bool(m.get("send_live")) and qm == "smart" and not quote_on:
+        out.append(_hit(
+            "quote_noop",
+            "「群里引用哪条」是「跟着 AstrBot 的引用回复」，AstrBot 的「回复时引用发送人消息」关着",
+            "这样活人感一条引用都不挂：群里有人插话、几个人同时在等她回时，大家分不清她在回谁的哪句。",
+            "配置页先打开「显示全部分组和高级项」→ 发消息 →「群里引用哪条」改成「需要时才引用」"
+            "（群里找她那条之后有别人说话、或几个人在等她时才挂；私聊、一来一回不挂）。",
         ))
 
     typing, brake = bool(m.get("typing_human")), bool(m.get("typing_brake"))
+    self_split = bool(m.get("self_split"))
     seg = _get(cfg, "platform_settings.segmented_reply", {}) or {}
     seg_on = _on(_get(seg, "enable"))
-    if send and (typing or brake) and not seg_on:
+    if send and self_split and seg_on:  # （B10）两边都想切：活人感让着 AstrBot
+        out.append(_hit(
+            "seg_both",
+            "两个都开着",
+            "AstrBot 的分段在活人感切完之后才切：为了不切两遍，开着它时活人感不自己分段 —— 「自己分段」等于没开。"
+            "AstrBot 的分段超过 150 字的不切、颜文字和「」里的句号会被拆开、每段（包括第一段）先等 1.5~3.5 秒。",
+            "关掉 AstrBot 的「分段回复」，交给活人感切；或者反过来关掉活人感的「自己分段」。",
+        ))
+    if send and self_split:  # （B10）AstrBot 发送前钩子之后才做的几样：这一轮活人感不自己分段
+        tts = _get(cfg, "provider_tts_settings", {}) or {}
+        if _on(_get(tts, "enable")) and _num(_get(tts, "trigger_probability", 1.0), 1.0) > 0:
+            out.append(_hit(
+                "split_tts",
+                "开着",
+                "TTS 会把回复换成语音：活人感要是切了，只有最后一段会变成语音，所以 TTS 会生效的那几轮整条交给 AstrBot、不自己分段。",
+                "想要分段就关掉「语音回复」；想要语音就不用管（那几轮照 AstrBot 原来的样子发）。",
+            ))
+        if _on(_get(cfg, "t2i")):
+            th = max(50, int(_num(_get(cfg, "t2i_word_threshold", 150), 150)))
+            out.append(_hit(
+                "split_t2i",
+                f"开着，超过 {th} 字的回复变成一张图",
+                f"超过 {th} 字的回复 AstrBot 会整条变成图：这几轮活人感不切（短的照切）。",
+                "想要长回复也分段就关掉「文本转图像输出」；想要图就不用管。",
+            ))
+        pre = str(_get(cfg, "platform_settings.reply_prefix", "") or "")
+        if pre:
+            out.append(_hit(
+                "split_prefix",
+                f"「{pre[:20]}」",
+                "前缀是 AstrBot 在发送前钩子之后才加的，活人感切完它只会加在最后一段前面：填了前缀时活人感不自己分段。",
+                "清空前缀，交给活人感分段；或者留着前缀、不分段。",
+            ))
+    if send and (typing or brake) and not seg_on and not self_split:
         out.append(_hit(
             "seg_off",
             "「启用分段回复」：关；活人感的" + "、".join(x for x, y in (("打字节奏", typing), ("打字刹车", brake)) if y) + "：开",
-            "这两样是按 AstrBot 分好的段来的：没开分段回复，整段回话就是一条 —— 打字刹车没有可刹的，打字节奏按整段字数等一次。",
-            "打开，「随机间隔时间」调小（比如 0.3,0.8）。",
+            "这两样是按分好的段来的：活人感的「自己分段」关着、AstrBot 的分段回复也没开，整段回话就是一条 —— 打字刹车没有可刹的，打字节奏按整段字数等一次。",
+            "先打开活人感的「自己分段」（发消息那一组，不用再开 AstrBot 的）；要用 AstrBot 的就打开这一项，「随机间隔时间」调小（比如 0.3,0.8）。",
         ))
     if send and typing and seg_on and str(_get(seg, "interval_method", "random") or "random") == "random":
         iv = str(_get(seg, "interval", "1.5,3.5") or "")
@@ -283,7 +518,92 @@ def check(cfg, mods=None):
                 "改小，比如 0.3,0.8。",
             ))
 
+    out.extend(_check_b12(cfg, m, gather, rhythm, send, guard, typing, brake, self_split, qm))
     out.sort(key=lambda f: LEVELS.index(f["level"]))
+    return out
+
+
+def _check_b12(cfg, m, gather, rhythm, send, guard, typing, brake, self_split, qm):
+    """（B12）体检新加的几条 AstrBot 设置（check 的后半段）。mods 新键不给 = 不报（老的调用方 / 单测照旧）：
+    tools（注册了几个模型能调的工具）、notify_admin（报错私信开着）、cut（今天几轮对话记录被压缩 / 截断）"""
+    out = []
+    stream_on = _on(_get(cfg, "provider_settings.streaming_response"))
+    if (guard or send) and _on(_get(cfg, "provider_settings.show_tool_use_status")):
+        out.append(_hit(
+            "tool_status",
+            "开（模型每调一次工具，群里先冒一句「调用工具: xxx」）",
+            "AstrBot 调工具的时候直接把「调用工具: 工具名」这句发出去，不经过「发送前」那一步：兜底拦不到，群里看着像机器在跑；"
+            "多步调工具就一步一条。",
+            "关掉。想看模型调了什么工具，看 AstrBot 的日志就行。",
+        ))
+    tools = int(_num(m.get("tools"), 0))
+    if send and tools > 0 and not stream_on and not _on(_get(cfg, "provider_settings.buffer_intermediate_messages")):
+        out.append(_hit(
+            "buffer_off",
+            f"关；装着 {tools} 个模型能调的工具（插件 / MCP 的函数工具）",
+            "模型一边说话一边调工具时，AstrBot 先把那句（「好的，我来查一下」）当一条消息发出去，查完再发答案：一问回两条，"
+            "发消息的引用规则还会两条都挂引用。",
+            "打开：AstrBot 自己把中间那几句和最后的答案并成一条发（只在非流式时管用）。",
+        ))
+    rt, ver = _vget(cfg, "third_party", 0)
+    rts = str(rt or "").strip().lower()
+    third = bool(rts) and (rts in THIRD_PARTY if ver == "4.30" else rts != "local")
+    if (gather or rhythm) and third:
+        out.append(_hit(
+            "third_party",
+            f"执行器：{THIRD_PARTY.get(rts, rts[:20])}",
+            "第三方执行器不走「要叫模型之前」那一步：攒一攒不等（连着发几条照样一条条回）、免打扰和省 token 都拦不住，"
+            "群聊节奏加给模型的提示它多半也不看；面板上照样写着「开」，其实没在管。",
+            "要用活人感的这几样，执行器换回 AstrBot 自己的（4.29：local；4.30：astrbot）；离不开第三方的话，知道这几样不工作就行。",
+        ))
+    ltm = _get(cfg, "provider_ltm_settings", {}) or {}
+    cap_pid = str(_get(ltm, "image_caption_provider_id", "") or "").strip()
+    if _on(_get(ltm, "group_icl_enable")) and _on(_get(ltm, "image_caption")) and cap_pid:
+        out.append(_hit(
+            "image_caption",
+            f"开着，群聊图片转述模型：「{cap_pid[:24]}」",
+            "群里每来一张图（没人 @ 它也算），AstrBot 都先调一次这个模型把图转成字记进群聊上下文：图多的群花钱很快，"
+            "而且这些调用不进 AstrBot 的统计，也不进活人感的账，面板上的花费会比账单少一截。",
+            "要省钱就关掉「自动理解图片」，或者换一个便宜的看图模型；想让它看懂群里的图就留着。",
+        ))
+    cut = int(_num(m.get("cut"), 0))
+    st, cver = _vget(cfg, "compress_llm", 0)
+    if cut > 0 and str(st or "").strip() == "llm_compress":
+        pid = str(_get(cfg, VKEYS["compress_llm"][cver][1], "") or "").strip()
+        if not pid:
+            out.append(_hit(
+                "compress_llm",
+                f"「由 LLM 压缩上下文」，压缩模型留空（= 用对话模型）；今天有 {cut} 轮对话记录被压缩 / 截断",
+                "对话记录快满的时候，AstrBot 把整段记录交给模型总结：每压一次就是一次几万 token 的调用，压缩模型留空时按对话模型的价算。",
+                "在「压缩模型」里选一个便宜的；对话模型本来就便宜（比如 DeepSeek）可以不管。",
+            ))
+    if m.get("notify_admin"):
+        raw = _get(cfg, "admins_id", []) or []
+        ids = [str(x).strip() for x in (raw if isinstance(raw, (list, tuple)) else [raw])]
+        if not any(_QQ.fullmatch(x) for x in ids):
+            out.append(_hit(
+                "admin_qq",
+                f"「管理员 ID」有 {len(ids)} 项，没有一个是 QQ 号（默认的 astrbot 是网页账号）",
+                "报错私信只发给「管理员 ID」里的 QQ 号：一个都没有，Key 失效、余额不足时就没人收到。",
+                "在「管理员 ID」里加上你的 QQ 号（在 QQ 里给它发 /sid 能看到）。",
+            ))
+    if send and m.get("send_live") and not self_split:
+        if brake and _on(_get(cfg, "t2i")):
+            th = max(50, int(_num(_get(cfg, "t2i_word_threshold", 150), 150)))
+            out.append(_hit(
+                "t2i_long",
+                f"开着，超过 {th} 字的回复变成一张图",
+                f"超过 {th} 字的回复 AstrBot 在活人感之后才整条变成一张图：一张图分不了段，打字刹车没段可刹。",
+                "想要长回复也能刹就关掉「文本转图像输出」；想要图就不用管（短回复不受影响）。",
+            ))
+        tts = _get(cfg, "provider_tts_settings", {}) or {}
+        if (brake or qm == "always") and _on(_get(tts, "enable")) and _num(_get(tts, "trigger_probability", 1.0), 1.0) > 0:
+            out.append(_hit(
+                "tts_on",
+                "开着",
+                "TTS 生效的那几轮整条变成一段语音：打字刹车没段可刹，语音也挂不了引用（群里分不清在回谁）。",
+                "想要刹车 / 引用就关掉「语音回复」或者把触发概率调低；想要语音就不用管。",
+            ))
     return out
 
 
@@ -325,7 +645,7 @@ def summary(res):
     head = f"查了 AstrBot 的 {n} 项设置" + (f"（{len(res['profiles'])} 份配置文件）" if many else "")
     if not c and not s:
         return head + "：没有跟活人感打架的"
-    return head + f"：{c} 项冲突、{s} 项建议（只读，不替你改；面板「自检」能看，发「/活人感 自检」重新查）"
+    return head + f"：{c} 项冲突、{s} 项建议（只读，不替你改；面板「体检」能看，发「/活人感 体检」重新查）"
 
 
 def report(res):
@@ -339,3 +659,756 @@ def report(res):
         lines.append(f"   为什么：{f['why']}")
         lines.append(f"   改：{f['where']}，{f['fix']}")
     return "\n".join(lines)
+
+
+# ═══════════════════════════ B12 体检（统一做法三.2～三.6）═══════════════════════════
+# 一份结构三处用：面板（alive.checkup / doctor 接口）、指令（/活人感 体检）、日志（加载时 / 平台加载好以后只写问题行）。
+# 每一项是纯函数：输入是 main 收好的「事实」F（本插件配置、上面 check_all 查出来的 AstrBot 设置、能力、今天的计数…… ——
+# 号码和名字都已经打过码，core 不认识 fishkit），输出三.2 的一条
+#   {id, group, status, title, now, why, fix, where, ref, scope}（多给的 short / where_ui / profile 只给显示用）。
+# status：error 错误（不工作 / 会出错 / 会漏出不该发的）· warn 警告（能用，但多花钱 / 会重复 / 被盖住）· ok 正常 · skip 查不了（灰，不算问题）。
+# AstrBot 设置那几条：冲突 → error、建议 → warn（流式那条已经自动处理的算 ok）。
+# 任何一项出错只把这一项变成 skip「这一项查不了：原因」，别的照常。fishkit 1.1.1 还没有体检框架（统一做法第八节写了要有）：
+# 先在这里按三.2 自己写（fishkit_requests 里提了）。
+STATUSES = ("error", "warn", "skip", "ok")  # 也是排序：错误 → 警告 → 查不了 → 正常（面板体检页的顺序，统一做法四.3）
+STATUS_WORD = {"error": "错误", "warn": "警告", "skip": "查不了", "ok": "正常"}
+LEVEL_STATUS = {"冲突": "error", "建议": "warn"}
+FIELDS = ("id", "group", "status", "title", "now", "why", "fix", "where", "ref", "scope")
+G_COMMON, G_CAPS, G_MODEL, G_ASTR, G_ALIVE = "通用", "能力", "模型和花费", "AstrBot 设置", "活人感配置"
+GROUPS = (G_COMMON, G_CAPS, G_MODEL, G_ASTR, G_ALIVE)
+GROUP_MAX = 6  # 群里最多列几条（错误在前），多的写「还有 N 条，去面板看」
+PRIVATE_MAX = 40
+CONNECT_GRACE = 180  # 开机这么多秒内 QQ 还没连上不算问题（NapCat 常常晚几秒才连）
+NOTICE_NEW = 86400  # 开机不满一天还没收到过撤回 / 正在输入通知：只说「可能只是还没人撤回」（复核：不打 ⚠）
+ADV_TAIL = "（先打开「显示高级项」）"
+STORE_WHERE = "AstrBot 数据目录 → plugin_data → astrbot_plugin_fatfish_alive → state.json"
+SESSION_WHERE = "AstrBot WebUI → 会话管理"
+# 活人感自己调模型的四种用途：(名字, 选模型那一项, 每天上限那一项, 到上限 / 停着 / 选的模型找不到时退回什么)
+FEATS = {
+    "judge": ("接话判断", "rhythm.judge_provider_id", "rhythm.judge_daily_max", "拿不准的一律当不是、不接"),
+    "tail": ("尾巴含糊", "gather.tail_provider_id", "gather.tail_daily_max", "尾巴含糊改成固定多等几秒"),
+    "line": ("冷场 / 收尾", "rhythm.line_provider_id", "rhythm.lines_daily_max", "冷场试探 / 收尾话不说"),
+    "rescue": ("空回救援", "guard.rescue_provider", "guard.rescue_daily_max", "空回不补调"),
+}
+FALLBACK_NAME = {  # 选的模型留空 / 找不到时这一路用什么（main 按配置算好给 fallback）
+    "chat": "对话模型（往往最贵）",
+    "decision_chat": "AstrBot 的决策模型（没配就用对话模型）",
+    "decision_fixed": "AstrBot 的决策模型（没配就不问、固定多等）",
+    "fixed": "不问模型、固定多等几秒（不花钱）",
+    "judge": "接话判断选的那个模型",
+    "decision_judge": "AstrBot 的决策模型，没答上再问接话判断选的那个模型",
+}
+FAMILY_NAME = {"aiguard": "认 AI", "groupadmin": "群管说了算", "catchup": "掉线补回", "court": "法庭", "memhyg": "记忆卫生",
+               "promise": "说到做到", "seememe": "看图懂梗", "sticker": "表情包懂你"}
+# 省 token 给的建议里只算提示的（统一做法三.2：警告 = 会多花钱 / 会重复 / 会被盖住；峰谷价开着而没走 DeepSeek 官方接口，峰谷价本来就不乘，
+# 不碍事 —— 当警告的话，不用 DeepSeek 官方接口的人体检永远亮一条黄）
+INFO_ADVICE = ("budget.peak_unused",)
+CAP_FIX = {  # 能力那几行：没有的时候怎么办（多半改不了，只是说清楚）
+    "steering": "不用改：按最保守的处理",
+    "history": "不用改：只是这个 AstrBot 版本的限制（话照样停）；在意就用 4.29.4",
+    "tool_usage": "不用改：只是这个 AstrBot 版本拿不到（花费会偏少一点）",
+    "plugin_error": "升级到 4.29.4 以后的版本",
+    "persona": "不用改；冷场那句、补救那句会用默认人格",
+    "no_stream": "去 AstrBot 配置把「流式输出」关掉",
+    "tool_send": "升级到 4.29.4 以后的版本；模型用工具发的话照原样发",
+    "rescue_send": "不用改：只是这个 AstrBot 版本的限制",
+}
+
+
+def _cnt(n):
+    """次数：一万以上写成「1.2万」（群里的回话会把 5 位以上的数字换成 #）"""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return "?"
+    if abs(n) >= 10000:
+        return f"{n / 10000:.1f}".rstrip("0").rstrip(".") + "万"
+    return str(n)
+
+
+def _ago(sec):
+    s = max(0, int(_num(sec, 0)))
+    if s < 60:
+        return f"{s} 秒"
+    if s < 3600:
+        return f"{s // 60} 分钟"
+    if s < 2 * 86400:
+        return f"{s // 3600} 小时"
+    return f"{s // 86400} 天"
+
+
+def _clean(desc):
+    """配置说明 → 名字（去掉「（档位管）」；跟 core/conf.clean_desc 一样，core 文件之间不新加互相引用）"""
+    return str(desc or "").replace("（档位管）", "").strip()
+
+
+def _clip(s, n=24):
+    s = str(s or "")
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def plugin_where(ref, schema):
+    """「plugin:分组.键」→「本插件配置 → 分组 →「中文名」」，是高级项的（分组或这一项挂着 condition）加「（先打开「显示高级项」）」"""
+    g, _, k = str(ref or "").split(":", 1)[-1].partition(".")
+    try:
+        grp = schema[g]
+        it = grp["items"][k]
+    except Exception:  # noqa: BLE001
+        return ""
+    gname = str(grp.get("description") or g).split("（", 1)[0].strip()
+    adv = bool(grp.get("condition") or it.get("condition"))
+    return f"本插件配置 → {gname} →「{_clean(it.get('description')) or k}」" + (ADV_TAIL if adv else "")
+
+
+def astr_keys(rid):
+    """体检「去哪改」后面带的键名：两版不一样的写两个（统一做法三.2 / 三.5）"""
+    r = RULES.get(rid) or {}
+    vk = r.get("vkeys")
+    if vk:
+        return "；".join(f"{ver}：{vk[ver][-1]}" for ver in ("4.29", "4.30") if vk.get(ver))
+    return SHOW_KEY.get(rid) or ((r.get("keys") or ("",))[0])
+
+
+def astr_where(rid):
+    """AstrBot 设置那一条的「去哪改」：WebUI 的位置 +（键名）；指向活人感自己配置的（quote_raw / quote_noop）不带键名"""
+    ui = str((RULES.get(rid) or {}).get("where") or "")
+    k = astr_keys(rid)
+    return ui + (f"（{k}）" if k and ui.startswith("AstrBot") else "")
+
+
+def ck_item(id_, group, status, title, now="", why="", fix="", where="", ref="", scope="global", short="", **extra):
+    """体检的一条（统一做法三.2）。short：聊天里「正常：…」那一行用的短名；where_ui：聊天里用的「去哪改」（不带键名）"""
+    it = {
+        "id": str(id_), "group": str(group), "status": status if status in STATUSES else "skip", "title": str(title or ""),
+        "now": str(now or ""), "why": str(why or ""), "fix": str(fix or ""), "where": str(where or ""), "ref": str(ref or ""),
+        "scope": str(scope or "global"), "short": str(short or title or ""),
+    }
+    it.update(extra)
+    return it
+
+
+def _skip(id_, group, title, why="", short=""):
+    return ck_item(id_, group, "skip", title, why=why, short=short or title)
+
+
+# ───────── 通用（统一做法三.4）─────────
+def _ck_version(F):
+    ver, astr = str(F.get("version") or "?"), str(F.get("astrbot") or "")
+    tested = tuple(F.get("tested") or ("4.29.4", "4.30.0"))
+    if not astr:
+        return _skip("core.version", G_COMMON, f"版本：活人感 v{ver}，认不出 AstrBot 的版本", "读不到 AstrBot 的版本号", "版本认不出")
+    now = f"活人感 v{ver} · AstrBot {astr}"
+    if astr.startswith(tested):
+        return ck_item("core.version", G_COMMON, "ok", f"版本：{now}（测过）", now=now, short=f"AstrBot {astr} 测过")
+    why = "没在这个版本上测过：多半能用，出了怪事先看日志里的 [活人感]。"
+    if re.match(r"4\.29\.[0-3](?!\d)", astr):
+        why += "4.29.4 以前没有 AstrBot 的决策模型：接话判断、尾巴含糊不先问它，直接用选的模型（判断没选就用对话模型，尾巴含糊没选就固定多等）。"
+    return ck_item("core.version", G_COMMON, "warn", f"AstrBot {astr} 没测过", now=now + "（测过 4.29.4、4.30.0-beta.2）",
+                   why=why, fix="能升到 4.29.4（或者 4.30.0-beta.2）最稳；不升也行", where="AstrBot WebUI → 右上角「更新」",
+                   short="AstrBot 版本没测过")
+
+
+def _ck_platform(F):
+    ps = F.get("platforms")
+    if ps is None:
+        return _skip("core.platform", G_COMMON, "QQ 连没连上：读不到 AstrBot 的平台列表", short="平台读不到")
+    qq = [p for p in ps if str(p.get("name") or "") == "aiocqhttp"]
+    if not qq:
+        if F.get("boot"):
+            return _skip("core.platform", G_COMMON, "QQ 连没连上：平台还没加载完（开机时插件比平台先加载，加载好会再查一次）",
+                         short="平台还没加载")
+        names = "、".join(sorted({str(p.get("name") or "?") for p in ps})) or "一个都没有"
+        return ck_item("core.platform", G_COMMON, "warn", "没有 QQ（aiocqhttp）平台", now=f"平台：{names}",
+                       why="撤回 / 算了叫停、私聊「正在输入」、回戳、群身份这些是按 QQ 做的，别的平台上用不上；攒一攒、群聊节奏、省 token、兜底照常",
+                       fix="用 QQ 的话，在 AstrBot 里加一个 aiocqhttp 平台、连上 NapCat", where="AstrBot WebUI → 平台", short="没有 QQ 平台")
+    conns = [p.get("connected") for p in qq]
+    n = sum(int(c) for c in conns if isinstance(c, int) and not isinstance(c, bool))
+    if n > 0:
+        return ck_item("core.platform", G_COMMON, "ok", "QQ 已连上" + (f"（{n} 个号）" if n > 1 else ""), short="QQ 已连上")
+    if all(c is None for c in conns):
+        return ck_item("core.platform", G_COMMON, "ok", "有 QQ 平台（连没连上这个版本看不出来）", short="有 QQ 平台")
+    if _num(F.get("uptime"), 0) < CONNECT_GRACE:
+        return ck_item("core.platform", G_COMMON, "ok", "QQ 平台在等 NapCat 连上（刚开机）", short="QQ 在等连上")
+    return ck_item("core.platform", G_COMMON, "warn", "QQ（aiocqhttp）没连上", now=f"{len(qq)} 个 QQ 平台，一个号都没连上",
+                   why="NapCat 没连到 AstrBot：群里的消息收不到，回的也发不出去",
+                   fix="看 NapCat 网络配置里的「反向 WebSocket」：地址、端口（默认 6199）、token 跟 AstrBot 的 aiocqhttp 平台填的一样",
+                   where="AstrBot WebUI → 平台 → aiocqhttp", short="QQ 没连上")
+
+
+def _ck_enabled(F):
+    if F.get("enabled", True):
+        return ck_item("core.enabled", G_COMMON, "ok", "总开关：开", short="总开关开")
+    return ck_item("core.enabled", G_COMMON, "warn", "总开关关着：活人感什么都不做", now="关",
+                   why="攒一攒、群聊节奏、省 token、兜底、发消息全都不管（体检照样能查）", fix="要用就打开",
+                   ref="plugin:alive.enabled", short="总开关关着")
+
+
+def _ck_panel(F):
+    """（复查 S8）面板接口：注册上了不出这一行（不占「正常」那一行的位置）；没有（老版本没有 astrbot.api.web / 注册出错）→ 警告一条"""
+    w = F.get("web")
+    if not isinstance(w, dict) or w.get("ok", True):
+        return None
+    return ck_item("core.panel", G_COMMON, "warn", "活人感面板打不开：这个 AstrBot 没有插件面板接口",
+                   now=_clip(w.get("why") or "没有 astrbot.api.web", 60),
+                   why="面板上的总览、体检页、花费页、导出排障信息都看不了（活人感照常干活）",
+                   fix="升级 AstrBot 到 4.29.4 或以上；不升也行：状态发「/活人感」、体检发「/活人感 体检」、排障信息 AstrBot 管理员私聊发「/活人感 排障」",
+                   where="AstrBot WebUI → 右上角「更新」", short="面板打不开")
+
+
+def _ck_sessions(F):
+    s = F.get("sessions")
+    if not isinstance(s, dict):
+        return _skip("core.sessions", G_COMMON, "会话开关：这次没查", short="会话开关没查")
+    off, n = list(s.get("off") or []), int(_num(s.get("n"), 0))
+    if not off:
+        return ck_item("core.sessions", G_COMMON, "ok",
+                       f"会话开关：最近有消息的 {n} 个会话都没单独关掉本插件 / AI" if n else "会话开关：还没有会话可查",
+                       short="会话开关正常")
+    if F.get("cross", True):
+        shown = "、".join(f"{x.get('where')}（{x.get('why')}）" for x in off[:5]) + ("等" if len(off) > 5 else "")
+    else:  # 群里：不列别的群
+        shown = f"{len(off)} 个会话"
+    # 提示（统一做法三.4「能读到才报，提示」）：多半是你自己关的，不算问题；这个群自己的那条见 here.session
+    return ck_item("core.sessions", G_COMMON, "ok", f"会话开关：{len(off)} 个会话单独关了本插件 / AI", now=shown,
+                   why="AstrBot 的会话管理（4.30 是会话覆盖）里按会话关的：那几个会话里活人感不工作，关了 AI 的整个不回",
+                   fix="本来就想关就不用管；不是的话去会话管理里打开", where=SESSION_WHERE, short=f"{len(off)} 个会话单独关了")
+
+
+def _ck_store(F):
+    st = F.get("store")
+    if not isinstance(st, dict):
+        return _skip("core.store", G_COMMON, "存档：读不到状态", short="存档读不到")
+    if st.get("readonly"):
+        return ck_item("core.store", G_COMMON, "error", "存档读不了：这次运行不写盘", now=st.get("health") or "只读",
+                       why="今天的计数、冷却、刹车记录、每天的上限这次运行都不落盘，重启就丢（读得了以后不会拿空的盖掉好存档）",
+                       fix="关掉占着 state.json 的程序（杀毒 / 同步盘 / 备份软件），再重载插件", where=STORE_WHERE, short="存档只读")
+    if st.get("health"):
+        return ck_item("core.store", G_COMMON, "warn", "存档读坏过一次", now=st["health"],
+                       why="坏的那份改了名留着，用的是最近的备份：备份之后的计数可能少了一点", fix="不用改；老是这样就看看磁盘、杀毒软件",
+                       where=STORE_WHERE, short="存档用了备份")
+    last = _num(st.get("saved_at"), 0)
+    now = f"最近一次写盘：{_ago(_num(F.get('at'), 0) - last)}前" if last else "这次运行还没写过盘（没有要存的）"
+    return ck_item("core.store", G_COMMON, "ok", "存档能读能写", now=now, short="存档能写")
+
+
+def _ck_tz(F):
+    tz = F.get("tz")
+    if not isinstance(tz, dict):
+        return _skip("core.tz", G_COMMON, "时区：读不到", short="时区读不到")
+    clock = str(tz.get("clock") or "北京时间")
+    if tz.get("spans") and not tz.get("quiet_ok", True):
+        from_astr = tz.get("quiet_from") == "astrbot"
+        return ck_item("core.tz", G_COMMON, "warn", "免打扰的时区认不出：按北京时间算", now=f"「{_clip(tz.get('quiet_name'), 30)}」",
+                       why="时区名写错了（比如 Asia/Beijing）或者 Windows 上没装 tzdata：免打扰可能差好几个小时",
+                       fix="写成 Asia/Shanghai、UTC+8 这种（北京时间、UTC+8 不用装 tzdata）",
+                       where="AstrBot 配置 → 其他配置 →「时区」（timezone）" if from_astr else "",
+                       ref="" if from_astr else "plugin:alive.quiet_tz", short="时区认不出")
+    note = str(tz.get("clock_note") or "")
+    if note and "没配时区" not in note:
+        return ck_item("core.tz", G_COMMON, "warn", "AstrBot 的时区有问题", now=note,
+                       why="每天的计数、上限按这个时区分天；AstrBot 给模型的「现在」可能跟它对不上",
+                       fix="AstrBot 的时区写成 Asia/Shanghai 这种（Windows 上 pip 装一下 tzdata）",
+                       where="AstrBot 配置 → 其他配置 →「时区」（timezone）", short="AstrBot 时区有问题")
+    bits = [f"每天的计数按{clock}分天"]
+    if tz.get("spans"):
+        bits.append(f"免打扰按{tz.get('quiet_label') or clock}")
+    return ck_item("core.tz", G_COMMON, "ok", "时区：" + "，".join(bits), short=f"时区 {clock}")
+
+
+def _ck_yield(F):
+    y = F.get("yield")
+    if not isinstance(y, dict):
+        return _skip("core.yield", G_COMMON, "让路：查不了同类插件", short="让路查不了")
+    found = list(y.get("found") or [])
+    if not found:
+        return ck_item("core.yield", G_COMMON, "ok", "让路：没装同类插件", short="没有同类插件")
+    labels = "、".join(str(x.get("label")) for x in found[:5])
+    if not y.get("auto", True):
+        return ck_item("core.yield", G_COMMON, "warn", f"关了自动让路，可装着 {labels}", now=labels,
+                       why="两边都在管同一件事：一句话可能回两遍、攒两次、等两次", fix="打开「检测到同类插件自动让路」，或者关掉对方那一块",
+                       ref="plugin:compat.auto_yield", short="自动让路关着")
+    now = "；".join(f"{x.get('label')} → {x.get('text') or '让了'}" for x in found[:5])
+    return ck_item("core.yield", G_COMMON, "ok", f"让路：装了 {labels}", now=now,
+                   why="重叠的那一块让给它（账照记）；想不让路：配置 → 兼容 → 强制开", short=f"让路 {len(found)} 家")
+
+
+def _ck_family(F):
+    fam = F.get("family")
+    if fam is None:
+        return None
+    names = [FAMILY_NAME.get(k, k) for k in fam]
+    now = "、".join(names) if names else "没装别的"
+    tail = ""
+    if F.get("skip_ai") and "aiguard" not in fam:
+        tail = "（没装「认 AI」：别家 AI 认不出来，防两个机器人对聊只靠「连着接几轮」的上限）"
+    return ck_item("core.family", G_COMMON, "ok", f"鱼力max 一起装的：{now}" + tail, short=f"鱼力max 一起装 {len(names)} 个")
+
+
+# ───────── 能力（统一做法三.4 #4 / 三.6：追加输入、正在回、报错识别、记录没改成、工具循环用量）─────────
+def _ck_caps(F):
+    rows = F.get("caps_rows")
+    if rows is None:
+        return _skip("cap.rows", G_CAPS, "能力：开机没探到", short="能力没探到")
+    st = F.get("stats") or {}
+    out = []
+    for r in rows:
+        rid = str(r.get("id") or "")
+        if not rid or rid == "astrbot":  # 版本那一行：通用里的 core.version 已经有了
+            continue
+        status = "warn" if r.get("level") == "warn" else "ok"
+        how = str(r.get("how") or "")
+        # 4.30 改不了对话记录 / 拿不到工具循环前几次的用量：今天真碰上了才标黄（复核：只计数，不整段写回、不改 req.contexts）
+        n = {"history": "hist_fix_fail", "tool_usage": "tool_usage_missing", "rescue_send": "rescue_direct"}.get(rid)
+        if n and status == "warn" and not int(_num(st.get(n), 0)):
+            status = "ok"
+        out.append(ck_item(f"cap.{rid}", G_CAPS, status, f"{r.get('name')}：{how}", now=how,
+                           why="这个 AstrBot 版本拿不到这一样，活人感退回上面写的那一路" if status == "warn" else "",
+                           fix=CAP_FIX.get(rid, "") if status == "warn" else "", short=str(r.get("name") or rid)))
+    return out
+
+
+def _ck_busy(F):
+    """「这个会话是不是正在回」怎么认（统一做法三.6：4.29 只并同一个人，正在回时不用拦；4.30 谁的话都并，要认得出）"""
+    caps = F.get("caps")
+    if not caps:
+        return _skip("cap.busy", G_CAPS, "认「正在回」：开机没探到", short="正在回没探到")
+    hooks = caps.get("hooks") or {}
+    steer = str(caps.get("steering") or "unknown")
+    both = bool(hooks.get("on_agent_begin")) and bool(hooks.get("on_agent_done"))
+    how = ("on_agent_begin～on_agent_done 记的 + 群聊节奏记的「正在回话」" if both
+           else "只有群聊节奏记的「正在回话」（这个版本没有 on_agent_begin / on_agent_done）")
+    if steer == "same_sender":
+        return ck_item("cap.busy", G_CAPS, "ok", "认「正在回」：" + how, now="4.29 只并同一个人的话，正在回时也不用拦",
+                       short="正在回认得出")
+    if both:
+        return ck_item("cap.busy", G_CAPS, "ok", "认「正在回」：" + how, short="正在回认得出")
+    return ck_item("cap.busy", G_CAPS, "warn", "认「正在回」：只认得出一半", now=how,
+                   why="这个版本运行中追加谁的话都并：认不出私聊 / 别的插件发起的那一轮正在回，那几轮里免打扰照旧在等待那一步拦",
+                   fix=CAP_FIX["steering"], short="正在回认一半")
+
+
+# ───────── 模型和花费（统一做法三.4 #5 #6、alive-ux-04、alive-budget-10）─────────
+def _ck_model(feat):
+    name, ref, _, back = FEATS[feat]
+
+    def fn(F):
+        m = (F.get("models") or {}).get(feat)
+        if not isinstance(m, dict):
+            return _skip(f"model.{feat}", G_MODEL, f"{name}：读不到用哪个模型", short=f"{name}模型读不到")
+        if not m.get("used"):
+            return ck_item(f"model.{feat}", G_MODEL, "ok", f"{name}：没在用（{m.get('off_why') or '关着'}）", short=f"{name}没在用")
+        today = m.get("today") or {}
+        pid, ex = str(m.get("pid") or ""), m.get("exists")
+        fb = FALLBACK_NAME.get(str(m.get("fallback") or "chat"), "对话模型（往往最贵）")
+        bad, now, why, fix = [], "", "", ""
+        if pid and ex is False:
+            bad.append("missing")
+            now = f"选的「{_clip(pid)}」找不到了（删了 / 改了名？），现在退回：{fb}"
+            why = f"AstrBot 里叫不动这个模型了：这一路改用{fb}"
+            fix = "重新选一个（选个便宜的）"
+        elif pid:
+            now = f"用你选的「{_clip(pid)}」" + ("（这个版本查不了它还在不在）" if ex is None else "")
+        else:
+            chat_n, dec_n = int(_num(today.get("chat"), 0)), int(_num(today.get("decision"), 0))
+            now = f"留空 → {fb}"
+            cap = m.get("chat_cap")
+            if cap is not None and str(m.get("fallback")) in ("chat", "decision_chat"):
+                # （复查 S2）退到对话模型那一路：上限没改过时按更低的算（统一做法一.3）
+                now += (f"；退到对话模型时每天最多 {_cnt(int(_num(cap, 0)))} 次"
+                        + ("（照你填的上限）" if m.get("cap_changed") else "（上限没改过：对话模型贵，按更低的算）"))
+            if chat_n and str(m.get("fallback")) in ("chat", "decision_chat"):
+                bad.append("chat")
+                now += f"；今天 {_cnt(chat_n)} 次用的是对话模型"
+                why = "对话模型往往最贵，还常常开着思考：做这种小判断又慢又贵"
+                fix = "选一个便宜、不开思考的模型"
+            elif dec_n:
+                now += f"；今天 {_cnt(dec_n)} 次问的是决策模型"
+        think = int(_num(today.get("think"), 0))
+        if think:
+            bad.append("think")
+            now += f"；今天 {_cnt(think)} 次回答里带着思考"
+            why = (why + "；" if why else "") + "回答带思考的模型（推理模型、开着思考的 DeepSeek）答一次要多等好几秒、多花好几倍的 token"
+            fix = fix or "换一个不开思考的模型，或者在模型的设置里关掉思考"
+        if bad:
+            title = {"missing": f"{name}：选的模型找不到了", "chat": f"{name}在用对话模型",
+                     "think": f"{name}的模型在思考"}[bad[0]]
+            return ck_item(f"model.{feat}", G_MODEL, "warn", title, now=now, why=why, fix=fix, ref=f"plugin:{ref}",
+                           short=title)
+        return ck_item(f"model.{feat}", G_MODEL, "ok", f"{name}：{now}", short=f"{name}模型正常")
+    return fn
+
+
+def _ck_spend(F):
+    sp = F.get("spend")
+    if not isinstance(sp, dict):
+        return _skip("spend.today", G_MODEL, "今天额外调模型：读不到账本", short="账本读不到")
+    bits, warns, ref = [], [], ""
+    for feat, (name, _, lim, back) in FEATS.items():
+        s = sp.get(feat) or {}
+        used, mx = int(_num(s.get("used"), 0)), int(_num(s.get("max"), 0))
+        bits.append(f"{name} {_cnt(used)}/{_cnt(mx)}")
+        if s.get("trip_hm"):
+            warns.append(f"{name}连着失败 5 次，停到 {s['trip_hm']}（这段时间{back}）")
+            ref = ref or "plugin:" + FEATS[feat][1]
+        elif mx > 0 and used >= mx:
+            warns.append(f"{name}今天到上限了（{_cnt(used)}/{_cnt(mx)}）：{back}")
+            ref = ref or "plugin:" + lim
+    now = " · ".join(bits)
+    if warns:
+        return ck_item("spend.today", G_MODEL, "warn", "额外调模型：" + "；".join(warns)[:80], now=now,
+                       why="到上限 / 停着的那一路退回不调模型的老办法（日志一天说一次）；连着失败多半是模型或者中转站出了问题",
+                       fix="到上限：嫌少就调高上限；连着失败：看看模型 / 中转站，十分钟后自己恢复", ref=ref, short="额外调模型受限")
+    return ck_item("spend.today", G_MODEL, "ok", "今天额外调模型：" + now, now=now, short="额外调模型没超")
+
+
+def _ck_advice(F):
+    """省 token 给的几条建议（core/budget.Budget.advice，B11：没定价的模型、峰谷价开着却没走 DeepSeek 官方接口、命中率偏低）"""
+    out = []
+    for a in F.get("budget_advice") or []:
+        if not isinstance(a, dict) or not a.get("id"):
+            continue
+        status = a.get("status") or "warn"
+        if a["id"] in INFO_ADVICE:  # 不多花钱、也不会算错的（它自己写着「开着不碍事」）：只提示，不算警告
+            status = "ok"
+        it = ck_item(a["id"], G_MODEL, status, a.get("title"), now=a.get("now"), why=a.get("why"),
+                     fix=a.get("fix"), where=a.get("where"), ref=a.get("ref"), scope=a.get("scope") or "global",
+                     short=_clip(a.get("title"), 16))
+        out.append(it)
+    return out
+
+
+# ───────── AstrBot 设置（统一做法三.5：上面的 RULES / check_all）─────────
+def _ck_astr(F):
+    a = F.get("astr")
+    if not isinstance(a, dict):
+        return _skip("astrbot.settings", G_ASTR, "AstrBot 设置：这次没查", short="AstrBot 设置没查")
+    if a.get("error"):
+        return _skip("astrbot.settings", G_ASTR, "AstrBot 设置读不出来", why=_clip(a.get("error"), 60), short="AstrBot 设置读不出来")
+    profiles = list(a.get("profiles") or [])
+    out = []
+    for f in a.get("findings") or []:
+        rid = str(f.get("id") or "")
+        if rid not in RULES:  # 「这份配置读不懂」那种
+            out.append(_skip(f"astrbot.{rid or 'error'}", G_ASTR, f"AstrBot 设置：{f.get('title') or '读不懂'}",
+                             why=_clip(f.get("now"), 60)))
+            continue
+        prof = str(f.get("profile") or "")
+        status = "ok" if f.get("handled") else LEVEL_STATUS.get(f.get("level"), "warn")
+        r = RULES[rid]
+        ref = r.get("ref") or f"astrbot:{rid}"
+        iid = f"astrbot.{rid}" + (f".{profiles.index(prof) + 1}" if prof and prof in profiles else "")
+        out.append(ck_item(
+            iid, G_ASTR, status, str(f.get("title") or r["title"]) + (f"（配置文件「{prof}」）" if prof else ""),
+            now=f.get("now"), why=f.get("why"), fix=f.get("fix"),
+            where="" if ref.startswith("plugin:") else astr_where(rid), ref=ref, profile=prof,
+            where_ui=str(r.get("where") or ""), short=_clip(r["title"], 16),
+        ))
+    if not [x for x in out if x["status"] in ("error", "warn")]:
+        many = f"（{len(profiles)} 份配置文件）" if len(profiles) > 1 else ""
+        out.append(ck_item("astrbot.settings", G_ASTR, "ok", f"AstrBot 设置：查了 {_cnt(a.get('rules') or len(RULES))} 项{many}，"
+                                                             "没有跟活人感打架的", short="AstrBot 设置没打架"))
+    return out
+
+
+# ───────── 活人感自己的（统一做法二.3 / 三.6、alive-ux-04、alive-send-09）─────────
+def _ck_preset(F):
+    p = F.get("preset")
+    if not isinstance(p, dict):
+        return _skip("alive.preset", G_ALIVE, "档位：读不到", short="档位读不到")
+    key, name, changed = str(p.get("key") or "custom"), str(p.get("name") or "自定义"), list(p.get("changed") or [])
+    if key == "custom":
+        return ck_item("alive.preset", G_ALIVE, "ok", "档位：自定义（档位管的 12 项都按你填的走）", short="档位自定义")
+    if not changed:
+        return ck_item("alive.preset", G_ALIVE, "ok", f"档位：{name}", short=f"档位{name}")
+    names = "「" + "」「".join(str(c.get("name") or c.get("ref")) for c in changed[:4]) + "」" + ("等" if len(changed) > 4 else "")
+    # 统一做法二.3 #3：档位不是「自定义」，可档位管的项里有跟默认值不一样的（= 他改过）→ 警告；用户填的值不改、不回写
+    return ck_item("alive.preset", G_ALIVE, "warn", f"档位盖住了你改过的 {len(changed)} 项",
+                   now=f"你改过{names}，但现在档位是「{name}」，" + ("这项不生效" if len(changed) == 1 else "这几项不生效"),
+                   why="档位不是「自定义」时，档位管的 12 项一律按档位给的值走，你填的不看（也不会被改掉，换回「自定义」还是你填的）",
+                   fix="要生效：把「档位」改成「自定义」；想用档位的值就不用管", ref="plugin:alive.preset", short="档位盖住改过的项")
+
+
+def _ck_quiet(F):
+    q = F.get("quiet")
+    if not isinstance(q, dict):
+        return _skip("alive.quiet", G_ALIVE, "免打扰：读不到", short="免打扰读不到")
+    bad, spans = list(q.get("bad") or []), list(q.get("spans") or [])
+    if bad:
+        return ck_item("alive.quiet", G_ALIVE, "warn", f"免打扰时段有 {len(bad)} 段看不懂，跳过了",
+                       now="、".join(f"「{_clip(x, 20)}」" for x in bad[:4]),
+                       why="看不懂的那几段不算：那几个钟头照常说话", fix="一行一段，写成 01:00-07:00 这种（可以跨半夜：23:30-07:00）",
+                       ref="plugin:alive.quiet_hours", short="免打扰写错了")
+    if not spans:
+        return ck_item("alive.quiet", G_ALIVE, "ok", "免打扰：没设", short="免打扰没设")
+    return ck_item("alive.quiet", G_ALIVE, "ok", f"免打扰：{'、'.join(spans[:4])}（{q.get('tz') or '北京时间'}）", short="免打扰设好了")
+
+
+def _ck_groups(F):
+    g = F.get("groups")
+    if not isinstance(g, dict):
+        return _skip("alive.groups", G_ALIVE, "只在这些群里用：读不到", short="群名单读不到")
+    listed = int(_num(g.get("listed"), 0))
+    if g.get("off"):
+        return ck_item("alive.groups", G_ALIVE, "ok", "群聊节奏没在干活（「只在这些群里用」不看）", short="群聊节奏没在干活")
+    if not listed:
+        return ck_item("alive.groups", G_ALIVE, "ok", "群聊节奏：所有群都用（「只在这些群里用」没填）", short="群聊节奏所有群")
+    outside, inside = list(g.get("outside") or []), int(_num(g.get("inside"), 0))
+    if not outside:
+        return ck_item("alive.groups", G_ALIVE, "ok", f"群聊节奏：只在名单里的 {listed} 个群用", short="群名单正常")
+    if F.get("cross", True):
+        shown = "、".join(f"{x.get('g')}（{_cnt(x.get('n'))} 条）" for x in outside[:5]) + ("等" if len(outside) > 5 else "")
+    else:  # 群里：不列别的群
+        shown = f"{len(outside)} 个群"
+    if not inside:  # 名单里的一个都没消息、名单外的倒有：多半是群号填错了
+        return ck_item("alive.groups", G_ALIVE, "warn", "「只在这些群里用」里的群最近都没消息，名单外的倒有",
+                       now=f"名单 {listed} 个群；最近有消息、不在名单里的：{shown}",
+                       why="多半是群号填错了：群聊节奏（接话、在线一阵、冷场 / 收尾）在你想用的群里不工作",
+                       fix="核对一下群号（在那个群里给它发 /sid 能看到）；本来就不想在这些群里用就不用管",
+                       ref="plugin:rhythm.groups", short="群名单可能填错")
+    return ck_item("alive.groups", G_ALIVE, "ok", f"群聊节奏：只在名单里的 {listed} 个群用；名单外还有 {len(outside)} 个群最近有消息",
+                   now=shown, why="名单外的群里群聊节奏不接话、不主动说（被 @ 照回）", fix="要在这些群里也用，把群号加进名单",
+                   ref="plugin:rhythm.groups", short="群名单外有群")
+
+
+def _ck_send(F):
+    rows = F.get("send")
+    if rows is None:
+        return _skip("alive.send", G_ALIVE, "发消息：读不到", short="发消息读不到")
+    on = [r for r in rows if r.get("on")]
+    if not on:
+        return ck_item("alive.send", G_ALIVE, "ok", "发消息：自己分段、打字节奏、刹车、叫停、引用都关着", short="发消息都关着")
+    dead = [r for r in on if not r.get("live")]
+    now = "；".join(f"{r.get('name')} · " + ("在管" if r.get("live") else f"没在管：{r.get('why') or '?'}") for r in on)
+    if dead:
+        d0 = dead[0]
+        return ck_item("alive.send", G_ALIVE, "warn", f"发消息：开着的 {len(on)} 样里 {len(dead)} 样没在管", now=now,
+                       why="开着却没在管的那几样等于没开（多半是 AstrBot 的设置或者别的插件把它吃掉了，见各自那一条）",
+                       fix=str(d0.get("fix") or "看上面写的原因"), ref=str(d0.get("ref") or ""), short="发消息有没在管的")
+    return ck_item("alive.send", G_ALIVE, "ok", f"发消息：开着的 {len(on)} 样都在管", now=now, short="发消息都在管")
+
+
+def _ck_notices(F):
+    n = F.get("notices")
+    if not isinstance(n, dict) or not n.get("qq"):
+        return None  # 没有 QQ 平台：上面 core.platform 已经说了
+    at, up = _num(F.get("at"), 0), _num(n.get("uptime"), 0)
+    bits = []
+    for k, label in (("recall", "撤回"), ("typing", "私聊「正在输入」")):
+        t = _num(n.get(k), 0)
+        if t:
+            bits.append(f"{label}：最近一次 {_ago(at - t)}前")
+        elif up < NOTICE_NEW:
+            bits.append(f"{label}：还没收到过（开机才 {_ago(up)}，可能只是还没人撤回 / 打字）")
+        else:
+            bits.append(f"{label}：开机 {_ago(up)}还没收到过")
+    # 复核：群里本来就常常没人撤回，「很久没收到」不打 ⚠，只给一行信息
+    return ck_item("alive.notices", G_ALIVE, "ok", "QQ 通知：" + "；".join(bits),
+                   why="撤回 / 算了叫停、私聊多等他打完字，靠的是 NapCat 发来的这两种通知；一直收不到就看 NapCat 有没有开通知上报",
+                   short="QQ 通知")
+
+
+def _ck_late(F):
+    """（复查 S20）攒一攒「排着队时他又补一句」：装了会在叫模型前后拦消息的插件时不接走（不然后来那条被拦下就两条都没回）。
+    事实 F["late"] = gather.late_state()：{on, risk: [插件名], works}；没给 / 没开 / 真在管 → 不列"""
+    s = F.get("late")
+    if not isinstance(s, dict) or not s.get("on") or not s.get("risk"):
+        return None
+    names = [str(x) for x in s.get("risk") or []]
+    shown = "、".join(names[:3]) + (f" 等 {len(names)} 个" if len(names) > 3 else "")
+    return ck_item("alive.late", G_ALIVE, "ok", "攒一攒「排队时他又补一句」：这几轮不并、各回各的",
+                   now=f"装了 {shown}：它们在叫模型前后还会拦消息",
+                   why="排着的那一轮并给他后来那条以后自己就不回了；后来那条要是又被这些插件拦下，两条都没人回 —— 所以不并（最坏回两遍）",
+                   fix="不用管：最坏同一件事回两遍，不会漏回", ref="plugin:gather.late_merge",
+                   short="排队补一句没在管")
+
+
+def _ck_here(F):
+    """群里发的体检：这个群自己的几样（scope = group:群#…）"""
+    h = F.get("here")
+    if not isinstance(h, dict) or not h.get("g"):
+        return None
+    scope = f"group:{h['g']}"
+    out = []
+    if h.get("blocked"):
+        out.append(ck_item("here.session", G_ALIVE, "warn", f"这个群：{h['blocked']}", scope=scope,
+                           why="会话里关掉的，活人感在这个群不工作（关了 AI 的整个不回）",
+                           fix="本来就想关就不用管；不是的话去会话管理里打开", where=SESSION_WHERE, short="这个群被单独关了"))
+    if h.get("rhythm_listed") and not h.get("rhythm_in"):
+        out.append(ck_item("here.rhythm", G_ALIVE, "warn", "这个群不在「只在这些群里用」里：群聊节奏在这儿不工作", scope=scope,
+                           why="名单外的群里不接话、不在线一阵、不冷场试探 / 收尾（被 @ 照回）", fix="要在这个群用，把群号加进去",
+                           ref="plugin:rhythm.groups", short="这个群不在名单里"))
+    if h.get("gather_skip"):
+        out.append(ck_item("here.gather", G_ALIVE, "warn", "这个群在「这些群不攒」里：攒一攒在这儿不工作", scope=scope,
+                           why="连着发几条会一条一条回", fix="要攒就把这个群从名单里拿掉", ref="plugin:gather.skip_groups",
+                           short="这个群不攒"))
+    if not out:
+        out.append(ck_item("here.ok", G_ALIVE, "ok", f"这个群（{h['g']}）：没单独关、不在排除名单里", scope=scope, short="这个群正常"))
+    return out
+
+
+CHECKS = (  # (id, 分组, 纯函数)：顺序就是同一个状态里的显示顺序
+    ("core.version", G_COMMON, _ck_version),
+    ("core.platform", G_COMMON, _ck_platform),
+    ("core.enabled", G_COMMON, _ck_enabled),
+    ("core.panel", G_COMMON, _ck_panel),
+    ("core.sessions", G_COMMON, _ck_sessions),
+    ("core.store", G_COMMON, _ck_store),
+    ("core.tz", G_COMMON, _ck_tz),
+    ("core.yield", G_COMMON, _ck_yield),
+    ("core.family", G_COMMON, _ck_family),
+    ("cap.rows", G_CAPS, _ck_caps),
+    ("cap.busy", G_CAPS, _ck_busy),
+    ("model.judge", G_MODEL, _ck_model("judge")),
+    ("model.tail", G_MODEL, _ck_model("tail")),
+    ("model.line", G_MODEL, _ck_model("line")),
+    ("model.rescue", G_MODEL, _ck_model("rescue")),
+    ("spend.today", G_MODEL, _ck_spend),
+    ("budget.advice", G_MODEL, _ck_advice),
+    ("astrbot.settings", G_ASTR, _ck_astr),
+    ("alive.preset", G_ALIVE, _ck_preset),
+    ("alive.quiet", G_ALIVE, _ck_quiet),
+    ("alive.groups", G_ALIVE, _ck_groups),
+    ("alive.send", G_ALIVE, _ck_send),
+    ("alive.notices", G_ALIVE, _ck_notices),
+    ("alive.late", G_ALIVE, _ck_late),
+    ("here", G_ALIVE, _ck_here),
+)
+
+
+def _finish(it, schema):
+    """「plugin:」引用的「去哪改」一律从 _conf_schema.json 现算（中文名一字不差、高级项带一句）；聊天用的 where_ui 不带键名"""
+    ref = str(it.get("ref") or "")
+    if ref.startswith("plugin:") and schema:
+        it["where"] = plugin_where(ref, schema) or it.get("where") or ""
+    it.setdefault("where_ui", it.get("where") or "")
+    if ref.startswith("plugin:"):
+        it["where_ui"] = it["where"]
+    return it
+
+
+def checkup(F, checks=None):
+    """事实 F → 体检的整份结构（统一做法三.2）：{plugin, name, version, astrbot, at, summary, items, here}。
+    一项出错 → 这一项变成 skip「这一项查不了：原因」，别的照常。items 按 错误 → 警告 → 查不了 → 正常 排（同一个状态里按 CHECKS 的顺序）"""
+    F = dict(F or {})
+    schema = F.get("schema") or {}
+    items = []
+    for cid, group, fn in (checks or CHECKS):
+        try:
+            got = fn(F)
+        except Exception as e:  # noqa: BLE001  一项出错不连累别的
+            got = _skip(cid, group, f"这一项查不了：{type(e).__name__}", why="体检这一项自己出错了（只读，不影响活人感干活）",
+                        short=f"{cid} 查不了")
+        if not got:
+            continue
+        for it in got if isinstance(got, list) else [got]:
+            if isinstance(it, dict):
+                items.append(_finish(it, schema))
+    items.sort(key=lambda x: STATUSES.index(x["status"]))
+    return {
+        "plugin": str(F.get("plugin") or ""),
+        "name": str(F.get("name") or ""),
+        "version": "v" + str(F.get("version") or "?").lstrip("v"),
+        "astrbot": str(F.get("astrbot") or ""),
+        "at": int(_num(F.get("at"), 0)),
+        "summary": {s: sum(1 for x in items if x["status"] == s) for s in STATUSES},
+        "items": items,
+        "here": str(((F.get("here") or {}).get("g")) or "") if isinstance(F.get("here"), dict) else "",
+    }
+
+
+def view(res, here="", profile=None):
+    """群里看的那一份：只留全局的和这个群的（scope = global / group:群#…）；AstrBot 设置有几份配置文件时只留这个群用的那份。
+    profile=None：不按配置文件筛（私聊 / 面板）"""
+    res = dict(res or {})
+    keep = {"global", f"group:{here}"} if here else None
+    items = []
+    for it in res.get("items") or []:
+        if keep is not None and it.get("scope", "global") not in keep:
+            continue
+        if profile is not None and it.get("group") == G_ASTR and it.get("profile") and it.get("profile") != profile:
+            continue
+        items.append(it)
+    res["items"] = items
+    res["summary"] = {s: sum(1 for x in items if x["status"] == s) for s in STATUSES}
+    res["here"] = here
+    return res
+
+
+def summary_text(res):
+    """「1 项错误、2 项警告、9 项正常」（没有问题：「没有问题（12 项正常）」；查不了的另写）"""
+    s = (res or {}).get("summary") or {}
+    e, w, o, k = (int(_num(s.get(x), 0)) for x in ("error", "warn", "ok", "skip"))
+    if not e and not w:
+        head = f"没有问题（{o} 项正常）"
+    else:
+        head = "、".join(x for x in (f"{e} 项错误" if e else "", f"{w} 项警告" if w else "", f"{o} 项正常") if x)
+    return head + (f"、{k} 项查不了" if k else "")
+
+
+def status_line(res, cmd="/活人感 体检"):
+    """/活人感 第一行后面那一截：「体检：1 项错误、2 项警告（发 /活人感 体检 看）」"""
+    if not res:
+        return f"体检：还没查（发 {cmd}）"
+    s = res.get("summary") or {}
+    e, w = int(_num(s.get("error"), 0)), int(_num(s.get("warn"), 0))
+    if not e and not w:
+        return "体检：没有问题"
+    return "体检：" + "、".join(x for x in (f"{e} 项错误" if e else "", f"{w} 项警告" if w else "") if x) + f"（发 {cmd} 看）"
+
+
+def chat_text(res, group=False, limit=None):
+    """聊天里回的那段（统一做法三.3）：头一行汇总，错误、警告一条三四行（影响 / 改），正常的合成一行，最后一句只读。
+    群里最多列 GROUP_MAX 条（错误在前），多的写「还有 N 条，去面板看」；不靠 emoji（QQ 上显示不一致）"""
+    res = res or {}
+    limit = int(limit or (GROUP_MAX if group else PRIVATE_MAX))
+    name = str(res.get("name") or "鱼力max · 活人感")
+    lines = [f"{name} {res.get('version') or ''} 体检（AstrBot {res.get('astrbot') or '?'}）：{summary_text(res)}"]
+    items = list(res.get("items") or [])
+    probs = [x for x in items if x.get("status") in ("error", "warn")]
+    for i, x in enumerate(probs[:limit], 1):
+        lines.append(f"【{STATUS_WORD[x['status']]}】{i}.{x.get('title')}")
+        if x.get("now") and x["now"] not in str(x.get("title")):
+            lines.append(f"  现在：{x['now']}")
+        if x.get("why"):
+            lines.append(f"  影响：{x['why']}")
+        where = str(x.get("where_ui") or x.get("where") or "")
+        fix = str(x.get("fix") or "")
+        if where or fix:
+            label = "怎么办" if fix.startswith("不用改") and not where else "改"  # 改不了的（这个 AstrBot 版本的限制）别写「改：不用改」
+            lines.append(f"  {label}：" + (f"{where} → {fix}" if where and fix else (where or fix)))
+    if len(probs) > limit:
+        lines.append(f"还有 {len(probs) - limit} 条，去面板看")
+    oks = [x for x in items if x.get("status") == "ok"]
+    if oks:
+        shown = "、".join(str(x.get("short") or x.get("title")) for x in oks[:5])
+        lines.append(f"正常：{shown}" + ("……" if len(oks) > 5 else "") + f"（共 {len(oks)} 项）")
+    skips = [x for x in items if x.get("status") == "skip"]
+    if skips:
+        lines.append("查不了：" + "、".join(str(x.get("short") or x.get("title")) for x in skips[:3])
+                     + ("……" if len(skips) > 3 else "") + "（这个版本拿不到或者还没到时候，不算问题）")
+    lines.append("只读，没改任何设置。全部明细：面板「体检」页。")
+    return "\n".join(lines)
+
+
+def ck_line(it):
+    """日志里的一行：状态 + 标题（现在怎样）—— 影响 改：去哪、怎么改"""
+    head = f"{STATUS_WORD.get(it.get('status'), '?')}：{it.get('title')}"
+    now = it.get("now")
+    if now and now not in str(it.get("title")):
+        head += f"（现在：{now}）"
+    tail = ""
+    if it.get("why"):
+        tail += f" —— {it['why']}"
+    if it.get("where") or it.get("fix"):
+        tail += " 改：" + "，".join(x for x in (it.get("where"), it.get("fix")) if x)
+    return head + tail
+
+
+def log_lines(res, skip_groups=(G_ASTR,)):
+    """开机 / 平台加载好以后写进日志的：一行汇总 + 每个错误 / 警告一行（只写问题行，统一做法三.1）。
+    AstrBot 设置那几条上面的 [自检] 已经一条一行写过了（e2e 按 [自检] 找），这里不重复，只在汇总里说一句"""
+    items = list((res or {}).get("items") or [])
+    probs = [x for x in items if x.get("status") in ("error", "warn")]
+    astr = [x for x in probs if x.get("group") in skip_groups]
+    head = "体检：" + summary_text(res) + (f"（其中 AstrBot 设置 {len(astr)} 条，见上面的 [自检]）" if astr else "")
+    return [head] + [ck_line(x) for x in probs if x.get("group") not in skip_groups]

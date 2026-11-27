@@ -1,0 +1,84 @@
+{
+  "metadata": {
+    "display_name": "FatFish · Alive",
+    "short_desc": "Acts like a real person in QQ groups: one reply to a burst, joins in, knows when to stay quiet",
+    "desc": "Makes the bot behave like a real person in QQ groups: when someone sends several messages in a row it waits until they finish and replies once (gathered per person; recalls and \"typing…\" are respected); it joins in when someone is clearly answering it even without an @, stays out of other people's conversations and of plain \"ok thanks\", talks less once it has spent more, and keeps errors and leaked thinking out of the chat. Works out of the box with nothing to fill in; beginners only pick a mode (Quiet / Default / Chatty). Picking a cheap model for its judgments is recommended; its extra model calls have daily caps and failed calls are not counted. Works alongside the other FatFish plugins without stepping on them. QQ (aiocqhttp) only; the commands and replies are in Chinese."
+  },
+  "views": {
+    "panel": {
+      "title": "Alive panel",
+      "description": "Health check, gathering, group rhythm, token saving, spending, troubleshooting"
+    }
+  },
+  "pages": {
+    "panel": {
+      "title": "Alive panel",
+      "description": "Health check, gathering, group rhythm, token saving, spending, troubleshooting"
+    }
+  },
+  "config": {
+    "alive": {
+      "description": "Master switch · Mode · Quiet hours",
+      "hint": "First time: only set \"Mode\" below. The panel is at Plugins → FatFish · Alive → Alive panel; if something feels off, check the panel's troubleshooting tab first.",
+      "preset": {
+        "description": "Mode (beginners only need this one)",
+        "hint": "With Quiet / Default / Chatty, the 12 options marked as mode-controlled follow the mode and your own values are ignored: the two follow-up score thresholds, max follow-up turns per person, the chime-in probability and count while online, min / max online minutes, the idle-probe probability, proactive lines per group per hour, the spend at which willingness halves, the willingness floor, and the base wait. To tune them yourself: pick \"Custom\", then turn on \"Show this group's advanced options\" in each group.",
+        "labels": ["Quiet", "Default", "Chatty", "Custom"],
+        "subtitles": [
+          "Chimes in less, starts fewer conversations, and costs less",
+          "Neither more nor less, same as the old defaults",
+          "Follows up and chimes in more",
+          "Uses every detailed option in each group"
+        ]
+      },
+      "enabled": {
+        "description": "Enable FatFish · Alive",
+        "hint": "Off = the whole plugin does nothing (gathering, group rhythm, token saving and the safety net all stop). To turn off just one part: turn on \"Show all groups and advanced options\" and use that group's own switch."
+      },
+      "quiet_hours": {
+        "description": "Quiet hours",
+        "hint": "One range per line, e.g. \"01:00-07:00\"; ranges may cross midnight and there can be several; Beijing time by default. Empty = no quiet hours. During quiet hours it does not join in on its own or probe a quiet chat; @, quotes and wake words still get a reply, but just saying its name without an @ does not count. Private chats are not affected."
+      },
+      "show_advanced": {
+        "description": "Show all groups and advanced options",
+        "hint": "Off only folds them away: whatever you changed still applies. On shows the quiet-hours time zone, \"No reply even when @'d during quiet hours\", the troubleshooting switch, and the six groups below: gathering, group rhythm, token saving, safety net, sending, compatibility."
+      }
+    },
+    "gather": {
+      "description": "Gathering (wait for a burst of messages, reply once)",
+      "hint": "Just leave it on. Details such as how long to wait and what counts as short are under \"Show this group's advanced options\" at the bottom of this group.",
+      "show_advanced": {
+        "description": "Show this group's advanced options",
+        "hint": "Off only folds them away: whatever you changed still applies."
+      }
+    },
+    "rhythm": {
+      "description": "Group rhythm (follow-ups / staying online / idle probes / sign-offs)",
+      "hint": "Just leave it on. Score thresholds, probabilities, online time and penalties (including the mode-controlled ones) are under \"Show this group's advanced options\" at the bottom of this group.",
+      "show_advanced": {
+        "description": "Show this group's advanced options",
+        "hint": "Off only folds them away: whatever you changed still applies."
+      }
+    },
+    "budget": {
+      "description": "Token saving (the more it spends, the less it chimes in)",
+      "hint": "Just leave it on. Prices, the curve, exponents and daily caps (including the mode-controlled ones) are under \"Show this group's advanced options\" at the bottom of this group. Not using DeepSeek: the panel's token-saving tab shows which price your model is billed at.",
+      "show_advanced": {
+        "description": "Show this group's advanced options",
+        "hint": "Off only folds them away: whatever you changed still applies."
+      }
+    },
+    "guard": {
+      "description": "Safety net (error blocking / empty-reply rescue / clean-up before sending)",
+      "hint": "All on by default (removing assistant-style phrases, removing emoji and messaging the admin about errors are off); usually nothing to change. Errors, thinking and tool-call markup are handled in every reply; everything else only touches model replies, never other plugins' command replies."
+    },
+    "send": {
+      "description": "Sending (self-splitting / typing pace / typing brake / which message to quote)",
+      "hint": "Self-splitting is on for new installs: one reply is sent as two or three messages (do not turn on AstrBot's segmented reply at the same time). Typing pace and the typing brake are off by default."
+    },
+    "compat": {
+      "description": "Compatibility (step aside when similar plugins are installed)",
+      "hint": "When a similar plugin is installed it steps aside automatically, and the log and the panel say which one. Usually nothing to change."
+    }
+  }
+}

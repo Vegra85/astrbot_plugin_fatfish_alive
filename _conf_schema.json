@@ -2,6 +2,8 @@
   "alive": {
     "description": "总开关 · 档位 · 免打扰",
     "type": "object",
+    "hint": "第一次用：只调下面的「档位」。面板在 插件 → 鱼力max · 活人感 → 活人感面板；不对劲先看面板「哪里不对」。",
+    "obvious_hint": true,
     "items": {
       "preset": {
         "description": "档位（新手只调这一项）",
@@ -14,42 +16,74 @@
           "custom"
         ],
         "labels": [
-          "安静：少插嘴、少主动说话，也更省",
-          "默认：跟 v0.4.3 一样",
-          "话多：多接话、多插嘴",
-          "自定义：全按下面各分组的细项"
+          "安静",
+          "默认",
+          "话多",
+          "自定义"
         ],
-        "hint": "v0.5.0。选安静 / 默认 / 话多时，下面 12 个细项按档位走、你填的不看（它们的说明后面标着「档位管」）：群聊节奏「接话：多少分直接接」、群聊节奏「接话：多少分以下直接不接」、群聊节奏「接话：同一个人不 @ 最多连着接几轮」、群聊节奏「在线一阵：没点名的消息挑着接的概率」、群聊节奏「在线一阵：每次在线最多挑着接几次」、群聊节奏「在线一阵：每次在线最少几分钟」、群聊节奏「在线一阵：每次在线最多几分钟」、群聊节奏「冷场：试探一句的概率」、群聊节奏「每个群每小时最多主动说几句」、省 token「花到多少美元 意愿掉到一半左右」、省 token「意愿的底线」、攒一攒「基础等几秒」。想自己一项项调：选「自定义」。每档是多少、为什么这么定，见 README「档位」一节；面板总览能看现在被档位盖住的是哪几项。"
+        "subtitles": [
+          "少插嘴、少主动说话，也更省",
+          "不多不少，跟以前的默认一样",
+          "多接话、多插嘴",
+          "全按各分组里的细项"
+        ],
+        "hint": "选安静 / 默认 / 话多时，标着「档位管」的 12 项按档位走、你填的不看：「接话：多少分直接接」「接话：多少分以下直接不接」「接话：同一个人不 @ 最多连着接几轮」「在线一阵：没点名的消息挑着接的概率」「在线一阵：每次在线最多挑着接几次」「在线一阵：每次在线最少几分钟」「在线一阵：每次在线最多几分钟」「冷场：试探一句的概率」「每个群每小时最多主动说几句」「花到多少美元 意愿掉到一半左右」「意愿的底线」「基础等几秒」。想自己调：选「自定义」，再到各组打开「显示这一组的高级项」。"
       },
       "enabled": {
         "description": "开启 鱼力max · 活人感",
         "type": "bool",
         "default": true,
-        "hint": "关掉以后整个插件不做事（攒一攒、群聊节奏、省 token、兜底都停）。想只关其中一块，用下面各分组里的开关"
+        "hint": "关掉以后整个插件不做事（攒一攒、群聊节奏、省 token、兜底都停）。只想关其中一块：打开「显示全部分组和高级项」，用各组自己的开关。"
       },
       "quiet_hours": {
         "description": "免打扰时段",
         "type": "list",
         "default": [],
-        "hint": "v0.5.0。一行一段，比如「01:00-07:00」，可以跨半夜（「23:30-07:00」）、可以写几段；按下面的时区算。留空 = 不免打扰。这段时间里：群聊节奏不接话、不挑着接、不冷场试探、不说收尾话，别的插件问「能不能冒泡」也说不行，AstrBot 自带的主动回复这种没人找它的也拦下；被 @ / 引用 / 用唤醒词叫它的照回（下面那项能关）；只叫它名字、没 @ 的不算 —— 那种平时也是群聊节奏打分决定接不接，免打扰时一律不接（想让「名字开头」的消息也算叫它：把名字加进 AstrBot 的「唤醒词」）；私聊不受影响。面板总览会写「现在在免打扰」。"
+        "hint": "一行一段，如「01:00-07:00」，可跨半夜、可写几段，默认按北京时间；留空 = 不免打扰。这段时间不主动接话、不冷场试探；@ / 引用 / 唤醒词叫它的照回，只叫它名字、没 @ 的不算；私聊不受影响。"
       },
       "quiet_tz": {
         "description": "免打扰按哪个时区",
         "type": "string",
         "default": "Asia/Shanghai",
-        "hint": "默认北京时间（Asia/Shanghai，不用装 tzdata）。也可以写 UTC+8、UTC-5 这种，或者 Europe/London 这种名字（Windows 上这种名字要装 tzdata，认不出就按北京时间）；留空 = 跟服务器的时间。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "默认北京时间（不用装 tzdata）；也能写 UTC-5、Europe/London（Windows 上这种名字要装 tzdata，认不出按北京时间）。留空 = 跟 AstrBot 配置里的时区。"
       },
       "quiet_at_too": {
         "description": "免打扰时被 @ 也不回（默认关）",
         "type": "bool",
         "default": false,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "开了以后：免打扰时段里群里 @ / 引用 / 用唤醒词叫它也不回（指令照常）。私聊照回。默认关：有人找它还是回。"
+      },
+      "debug_raw_ids": {
+        "description": "排障：日志里临时带上原号（默认关）",
+        "type": "bool",
+        "default": false,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "开了以后 30 分钟内，日志里的「群#…」「人#…」后面带上原来的群号 / QQ 号；从打开时算，重载、重启不重新计时，到时间自动当关了（要再开：先关再开）。面板和群里的回复照样打码。"
+      },
+      "show_advanced": {
+        "description": "显示全部分组和高级项",
+        "type": "bool",
+        "default": false,
+        "hint": "关着只是收起来：改过的照样生效。打开后多出免打扰的时区和「被 @ 也不回」、排障，和下面攒一攒、群聊节奏、省 token、兜底、发消息、兼容六组。"
       }
     }
   },
   "gather": {
     "description": "攒一攒（连着发的几条等一等，只回一次）",
     "type": "object",
+    "hint": "开着就行；等几秒、几个字算短这些细项在这组最下面「显示这一组的高级项」里。",
+    "condition": {
+      "alive.show_advanced": true
+    },
+    "collapsed": true,
     "items": {
       "enable": {
         "description": "开启攒一攒再回",
@@ -73,60 +107,90 @@
         "description": "基础等几秒（档位管）",
         "type": "float",
         "default": 2.0,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 3 / 默认 2 / 话多 1.5）。想按这里填的来：最上面「档位」选「自定义」。最后一条发完以后等这么久，没有新的就回。同一个人又发了一条就重新计时。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 3 / 默认 2 / 话多 1.5）。最后一条发完等这么久，没有新的就回；他又发了一条就重新计时。"
       },
       "pic_extra_sec": {
         "description": "最后一条只有图 / 表情包：多等几秒",
         "type": "float",
         "default": 2.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "只发了图、没带字，后面多半还有一句（「这是啥」）。"
       },
       "short_extra_sec": {
         "description": "最后一条很短、又没有句末标点：多等几秒",
         "type": "float",
         "default": 1.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "比如「在吗」「那个」，话多半没说完。这条比下面的问句先看：「在吗」按这条算。"
       },
       "short_len": {
         "description": "几个字以内算「很短」",
         "type": "int",
         "default": 3,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "不算空格。"
       },
       "quick_sec": {
         "description": "问句 / 长句：只等几秒",
         "type": "float",
         "default": 1.2,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "最后一条是问句（看下一项）或者够长（再下一项），说明话说完了，快点回。"
       },
       "quick_endings": {
         "description": "以这些字结尾算问句",
         "type": "string",
         "default": "？?吗呢",
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "每个字都算，不用隔开。"
       },
       "long_len": {
         "description": "几个字以上算「长句」",
         "type": "int",
         "default": 12,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "不算空格。"
       },
       "max_sec": {
         "description": "最多等几秒",
         "type": "float",
         "default": 15.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "从第一条要回的那条算起。对方一直在发也得回：到了这个时间就把已经攒下的一起回，后面的下一轮再说。"
       },
       "lookback_sec": {
         "description": "先发后 @：往回并几秒内他发的",
         "type": "float",
         "default": 20.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "群友常常先发图、过几秒再 @ 机器人问「这是啥」。他 @ 之前这么多秒内发的、还没回过的几条，也一起交给模型。设成 0 就不往回并。"
       },
       "max_msgs": {
         "description": "一次最多并几条",
         "type": "int",
         "default": 20,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "太多的话只留最近的几条（要回的那条一定留着）。"
       },
       "skip_prefixes": {
@@ -135,6 +199,9 @@
         "default": [
           "/"
         ],
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "AstrBot 和插件注册的指令（/help、/reset 这些）本来就认得出，不用写在这里。这里是再加几个开头，比如「#」。"
       },
       "skip_groups": {
@@ -147,74 +214,151 @@
         "description": "稍等 / 还没说完 / 等我发完：先不回，多等一阵",
         "type": "bool",
         "default": true,
-        "hint": "最后一条是「稍等」「还没说完」「等我发完」这类短话时，先别回，等他接着说（后面发的会并进来一起回）。借 jiehua 的思路。想关掉就关这一项"
+        "hint": "最后一条是「稍等」「还没说完」「等我发完」这类短话：先别回，等他接着说（后面发的并进来一起回）。关掉：照常等完就回。"
       },
       "hold_sec": {
         "description": "说了「稍等」之后最多等几秒",
         "type": "float",
         "default": 45.0,
-        "hint": "他说了「稍等」以后一直没再发：等到这个秒数就照常回。他接着发了，就并进来一起回"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "他说了「稍等」以后一直没再发：等到这个秒数就照常回。他接着发了，就并进来一起回。"
       },
       "tail_vague": {
-        "description": "尾巴含糊：多看一眼再回（v0.3.0）",
+        "description": "尾巴含糊：多看一眼再回",
         "type": "bool",
         "default": true,
-        "hint": "规则等完了，最后一句的结尾是「那个 / 然后 / 还有 / 就是 / 但是…」、逗号、顿号、冒号、省略号，或者在列举（有「1.」没有「2.」）：多半话没说完，先问一下再回（下面那项）"
+        "hint": "规则等完了，最后一句结尾是「那个 / 然后 / 还有 / 但是…」、逗号、冒号、省略号，或者列举到一半：多半没说完，先问一下再回（下面那项）。关掉：等完就回。"
       },
       "tail_ask": {
         "description": "尾巴含糊：问一次判断模型「他说完了吗」",
         "type": "bool",
         "default": true,
-        "hint": "只给模型他这一串话和前面 3 行聊天（不带人设），最多等 4 秒（超时 / 出错当成说完了），一轮最多问 2 次；模型说「等 N」就再等 N 秒（3~12）。关了：尾巴含糊就固定多等下面的秒数、不调模型"
+        "hint": "关了：尾巴含糊就固定多等几秒、不调模型。开着：只给模型他这串话和前 3 行（不带人设），最多等 4 秒，超时当说完；一轮最多问 2 次，每天的上限在细项里。"
       },
       "tail_provider_id": {
-        "description": "尾巴含糊：问哪个模型",
+        "description": "尾巴含糊：问哪个模型（选个便宜的）",
         "type": "string",
         "default": "",
         "_special": "select_provider",
-        "hint": "留空 = 跟「群聊节奏 → 接话：判断用哪个模型」一样；那个也空就用这个会话的对话模型。选一个便宜、快、不开思考的"
+        "hint": "选个快、不开思考的。留空：先试 AstrBot 的决策模型，再用「接话：判断用哪个模型」；都没有就固定多等，打开「没配判断模型时用对话模型问」才用对话模型（往往最贵）。"
       },
       "tail_extra_sec": {
         "description": "尾巴含糊、不问模型时：多等几秒",
         "type": "float",
         "default": 4.0,
-        "hint": "上面「问一次判断模型」关着时才用"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "不问模型时（关着 / 没配判断模型 / 今天问够了 / 连着出错停着）多等这么多秒；决策模型说「还没说完」也按这个等。"
       },
       "tail_ask_max": {
         "description": "尾巴含糊：一轮最多问几次",
         "type": "int",
         "default": 2,
-        "hint": "他一直在发、每句都含糊时，最多问这么多次；多等的总共不超过「最多等几秒」再加 12 秒"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "他一直在发、每句都含糊时，最多问这么多次；多等的总共不超过「最多等几秒」再加 12 秒。"
+      },
+      "tail_daily_max": {
+        "description": "尾巴含糊：每天最多问几次",
+        "type": "int",
+        "default": 200,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "所有人加起来；按 AstrBot 的时区分天，重启不清零，没问成的不算。到了就不问、固定多等（上面那项的秒数）。0 = 不问。"
+      },
+      "tail_use_chat_model": {
+        "description": "尾巴含糊：没配判断模型时用对话模型问",
+        "type": "bool",
+        "default": false,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "默认关：两个判断模型都没选、也没配 AstrBot 的决策模型时，固定多等几秒、不调模型。打开 = 照以前拿对话模型问（贵，带思考的 4 秒常答不完）。"
       },
       "typing_wait": {
-        "description": "私聊里他还在输入：多等一会儿（v0.3.0）",
+        "description": "私聊里他还在输入：多等一会儿",
         "type": "bool",
         "default": true,
-        "hint": "规则等完了，QQ 端说他 6 秒内还在「正在输入」就接着等（要 QQ 端发「对方正在输入」的通知，NapCat 会发；收不到就跟以前一样）"
+        "hint": "规则等完了，私聊里 QQ 端说他还在「正在输入」就接着等（要 QQ 端发「对方正在输入」通知，NapCat 会发；收不到就跟以前一样）；他停下或发出一条就不再等。"
       },
       "typing_extra_sec": {
         "description": "他还在输入：最多多等几秒",
         "type": "float",
         "default": 8.0,
-        "hint": "到了这个秒数，他还在输入也先回"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "旧的上限：只在你改过它、又没动上面「最多等几秒（从他最后一条算）」时按它；别的时候按那一项。"
       },
       "recall_drop": {
-        "description": "还排着没回、他撤回了：那条不回（v0.4.0）",
+        "description": "还排着没回、他撤回了：那条不回",
         "type": "bool",
         "default": true,
-        "hint": "攒一攒还在等的时候他把一条撤回了：那条不并进来、不回。排着的只有那一条 → 这一轮不回；在等的那条撤回了、他前面还有几条 → 只回前面的。撤回通知比消息先到（图还在下载这种）也认得出。已经交给模型的那条撤回了，归「发消息 → 撤回 / 算了：剩下的不发」管"
+        "hint": "攒一攒还在等时他撤回了一条：那条不并、不回；排着的只有那一条 → 这一轮不回。撤回通知比消息先到也认得。已经交给模型的，归「撤回 / 算了：剩下的不发」管。"
+      },
+      "late_merge": {
+        "description": "排着队时他又补了一句：并进去只回一次",
+        "type": "bool",
+        "default": true,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "它正在回别人、或者还在分段发时，他排着的那句还没轮到又补了一句：并成一次回。他补的不带 @ 的话也并进去。装了会拦消息的插件时不并。只在 AstrBot 4.29 上管用。"
+      },
+      "tail_preview": {
+        "description": "开场白（「问你个事」这种）：多等一会儿",
+        "type": "bool",
+        "default": true,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "整句只是「问你个事」「我想问一下」「跟你说个事」这类开场白：不问模型，固定多等「尾巴含糊、不问模型时」那么久；他接着说就并进来。要「尾巴含糊」开着。"
+      },
+      "tail_clause": {
+        "description": "「如果…」「虽然…」只说了半句：当尾巴含糊",
+        "type": "bool",
+        "default": true,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "以「如果 / 要是 / 假如 / 虽然 / 只要 / 除非 / 等到」开头、没逗号也没接上「就 / 那 / 才」：按尾巴含糊处理（问一下模型或固定多等）。"
+      },
+      "typing_hold_sec": {
+        "description": "他还在输入：最多等几秒（从他最后一条算）",
+        "type": "float",
+        "default": 25.0,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "私聊里一直显示「正在输入」就一直等，最多等这么久；他停下或发出一条就照常算。改过下面「最多多等几秒」又没动这项的，照旧按那项。"
+      },
+      "show_advanced": {
+        "description": "显示这一组的高级项",
+        "type": "bool",
+        "default": false,
+        "hint": "关着只是收起来：改过的照样生效。"
       }
     }
   },
   "rhythm": {
     "description": "群聊节奏（接话 / 在线一阵 / 冷场试探 / 收尾）",
     "type": "object",
+    "hint": "开着就行；分数线、概率、在线时长、扣分这些细项（含档位管的）在这组最下面「显示这一组的高级项」里。",
+    "condition": {
+      "alive.show_advanced": true
+    },
+    "collapsed": true,
     "items": {
       "enable": {
         "description": "开启群聊节奏",
         "type": "bool",
         "default": true,
-        "hint": "关掉以后插件什么都不做：只有 @ 才回（AstrBot 原来的样子）。"
+        "hint": "关掉以后不接话、不挑着接、不冷场试探：只有 @ 才回（AstrBot 原来的样子）。"
       },
       "follow_enable": {
         "description": "接话：没 @ 但在接它的话也接",
@@ -226,19 +370,28 @@
         "description": "接话：它说完话多少秒内的消息才看",
         "type": "int",
         "default": 150,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "超过这个时间的消息不当成在接它的话。"
       },
       "yes_score": {
         "description": "接话：多少分直接接（档位管）",
         "type": "float",
         "default": 4.0,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 5 / 默认 4 / 话多 3）。想按这里填的来：最上面「档位」选「自定义」。信号的分：它刚回的人 +2、它刚点名的人 +2、叫了它的名字 +2、说「你」+1.5、在问 +1、接了它的词 +1~2.5、紧跟着它 +0.5~1、他这段第一句 +0.5；中间有别人插了两句以上 -1.5、别人刚 @ 了他 -2.5、光发图 -1.5。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 5 / 默认 4 / 话多 3）。分越高越不爱接。打分：它刚回的人 +2、叫它名字 +2、说「你」+1.5、在问 +1…（全表见 README）。"
       },
       "no_score": {
         "description": "接话：多少分以下直接不接（档位管）",
         "type": "float",
         "default": 1.5,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 2.5 / 默认 1.5 / 话多 1）。想按这里填的来：最上面「档位」选「自定义」。在这个分和上一项之间的，让模型看一眼再定（下面那项能关）。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 2.5 / 默认 1.5 / 话多 1）。在这个分和上一项之间的，让模型看一眼再定（「拿不准时让模型看一眼」能关）。"
       },
       "ask_model": {
         "description": "接话：拿不准时让模型看一眼",
@@ -247,46 +400,85 @@
         "hint": "把最近 8 条和这一条给模型，只让它答「是 / 否」，几十个 token。关掉：拿不准的一律不接。"
       },
       "judge_provider_id": {
-        "description": "接话：判断用哪个模型",
+        "description": "接话：判断用哪个模型（选个便宜的）",
         "type": "string",
         "default": "",
         "_special": "select_provider",
-        "hint": "留空 = 这个群在用的对话模型。可以选一个便宜、快的。"
+        "hint": "只答「是 / 否」，几十个 token。留空 = 先试 AstrBot 的决策模型（配了的话），再用对话模型（往往最贵）。"
       },
       "judge_timeout_sec": {
         "description": "接话：模型多少秒没答算「不是」",
         "type": "float",
         "default": 8.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "让模型判断「这句是不是在接它的话」时，超过这个秒数没答就当「不是」、不接；等的时候别的群照常回，不会卡住。"
       },
       "judge_daily_max": {
         "description": "接话：每天最多让模型判断几次",
         "type": "int",
         "default": 300,
-        "hint": "到上限以后拿不准的一律不接。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "到上限以后拿不准的一律不接。按 AstrBot 的时区分天，重启不清零；没答上（超时 / 出错）的不算。0 = 不问模型。"
+      },
+      "judge_engine": {
+        "description": "接话：判断模型留空时先用哪种",
+        "type": "string",
+        "default": "auto",
+        "options": [
+          "auto",
+          "chat"
+        ],
+        "labels": [
+          "先试决策模型",
+          "只用对话模型"
+        ],
+        "subtitles": [
+          "AstrBot 配了决策模型就先问它（只给是 / 否），没配 / 没答上再用对话模型",
+          "不试决策模型，留空就直接用对话模型"
+        ],
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "决策模型是 AstrBot 4.29.4 起自带的（要在 AstrBot 里配）；没配时跟以前一样。尾巴含糊没选模型时也看这一项。"
       },
       "max_turns": {
         "description": "接话：同一个人不 @ 最多连着接几轮（档位管）",
         "type": "int",
         "default": 5,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 3 / 默认 5 / 话多 8）。想按这里填的来：最上面「档位」选「自定义」。防止跟别的机器人你一句我一句停不下来。到了以后要 @ 它才回；他 @ 一下、或者 10 分钟没接，就重新算。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 3 / 默认 5 / 话多 8）。防跟别的机器人聊个没完：到了要 @ 才回；他 @ 一下或 10 分钟没接就重新算。"
       },
       "owner_max_turns": {
         "description": "接话：AstrBot 管理员最多连着接几轮",
         "type": "int",
         "default": 10,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "管理员就是 AstrBot 配置里「管理员 ID」填的人。"
       },
       "turn_reset_min": {
         "description": "接话：多少分钟没接，轮数清零",
         "type": "float",
         "default": 10.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "同一个人不 @ 它、连着接了几轮以后会停；这么多分钟没接过，轮数重新算。"
       },
       "pic_prob": {
         "description": "接话：光发图 / 表情时接的概率",
         "type": "float",
         "default": 0.4,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "就算看着是在接它的话，光发一张图也不一定要回（0~1）。"
       },
       "rhythm_enable": {
@@ -299,60 +491,90 @@
         "description": "在线一阵：每次在线最少几分钟（档位管）",
         "type": "float",
         "default": 8.0,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 4 / 默认 8 / 话多 12）。想按这里填的来：最上面「档位」选「自定义」。每次在线多久在这一项和下一项之间随机。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 4 / 默认 8 / 话多 12）。每次在线多久，在这项和下一项之间随机。"
       },
       "online_max": {
         "description": "在线一阵：每次在线最多几分钟（档位管）",
         "type": "float",
         "default": 15.0,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 8 / 默认 15 / 话多 20）。想按这里填的来：最上面「档位」选「自定义」。每次进「在线」（被 @ 回话之后聊一阵）时，在线时长在最小和最大之间随机取一个。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 8 / 默认 15 / 话多 20）。被 @ 回话以后在线多久，在最少和最多之间随机。"
       },
       "max_minutes": {
         "description": "在线一阵：被一直 @ 着最多在线几分钟",
         "type": "float",
         "default": 40.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "在线时有人找它，就多待 5 分钟，但从进在线算起最多这么久。"
       },
       "reply_prob": {
         "description": "在线一阵：没点名的消息挑着接的概率（档位管）",
         "type": "float",
         "default": 0.3,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 0.1 / 默认 0.3 / 话多 0.5）。想按这里填的来：最上面「档位」选「自定义」。0~1。别人在 @ 别人、引用别人的不接。模型觉得没什么好说的会只回 [[不说]]，插件就不发。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 0.1 / 默认 0.3 / 话多 0.5）。0~1。别人 @ 别人、引用别人的不接；模型没话说会回 [[不说]]，就不发。"
       },
       "pic_factor": {
         "description": "在线一阵：光发图 / 表情时概率再乘几",
         "type": "float",
         "default": 0.3,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "不然见图就接，显得话痨。"
       },
       "min_gap_sec": {
         "description": "在线一阵：挑着接两句之间至少隔几秒",
         "type": "int",
         "default": 45,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "在线时挑着接话，两句之间至少隔这么多秒，防止刷屏。"
       },
       "max_replies": {
         "description": "在线一阵：每次在线最多挑着接几次（档位管）",
         "type": "int",
         "default": 6,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 2 / 默认 6 / 话多 10）。想按这里填的来：最上面「档位」选「自定义」。被 @、接话的不算在里面。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 2 / 默认 6 / 话多 10）。被 @、接话的不算在里面。"
       },
       "idle_min": {
         "description": "冷场：在线时几分钟没人说话算冷场",
         "type": "float",
         "default": 5.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "在线时这么多分钟没有人说话，就算冷场，可能试探一句。"
       },
       "probe_prob": {
         "description": "冷场：试探一句的概率（档位管）",
         "type": "float",
         "default": 0.3,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 0 / 默认 0.3 / 话多 0.5）。想按这里填的来：最上面「档位」选「自定义」。冷场时有这个概率顺着刚才的话题再说一句（0~1）；没掷中就安静回观望。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 0 / 默认 0.3 / 话多 0.5）。冷场时按这个概率顺着刚才的话题再说一句（0~1）；没掷中就悄悄回观望。"
       },
       "probe_wait_min": {
         "description": "冷场：试探后几分钟没人理就回观望",
         "type": "float",
         "default": 2.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "冷场试探说出去以后，这么多分钟没人理，就回观望（不再追着说）。"
       },
       "exit_line": {
@@ -365,38 +587,59 @@
         "description": "收尾：说收尾话的概率",
         "type": "float",
         "default": 0.7,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "在线到点、大家还在聊的时候，说一句收尾话再潜水的概率；其余情况悄悄回观望。"
       },
       "exit_if_chat_within_min": {
         "description": "收尾：最近几分钟还有人聊才说收尾话",
         "type": "float",
         "default": 3.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "到点时群里已经没人聊了，就默默走，不说收尾话。"
       },
       "cooldown_min": {
         "description": "收尾：收尾后几分钟不主动插话",
         "type": "float",
         "default": 10.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "这期间不接话、不挑着接；被 @ 照样回（回了也不重新进在线）。"
       },
       "line_provider_id": {
-        "description": "试探 / 收尾用哪个模型",
+        "description": "试探 / 收尾用哪个模型（选个便宜的）",
         "type": "string",
         "default": "",
         "_special": "select_provider",
-        "hint": "留空 = 这个群在用的对话模型。人格用 AstrBot 的默认人格。"
+        "hint": "说的话会发到群里，人格用 AstrBot 的默认人格。留空 = 用对话模型（往往最贵）。"
       },
       "lines_per_hour": {
         "description": "每个群每小时最多主动说几句（档位管）",
         "type": "int",
         "default": 4,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 1 / 默认 4 / 话多 6）。想按这里填的来：最上面「档位」选「自定义」。试探 + 收尾加起来。这两种是机器人自己发起的、没有消息事件；装了省 token 插件的话，每次说之前还会先问它。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 1 / 默认 4 / 话多 6）。冷场试探 + 收尾加起来；装了省 token 类插件的，说之前还会先问它。"
+      },
+      "lines_daily_max": {
+        "description": "所有群加起来每天最多主动说几句",
+        "type": "int",
+        "default": 60,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "冷场试探 + 收尾话，所有群加起来；按 AstrBot 的时区分天，重启不清零。到了今天就不再主动说（被 @ 照回）。0 = 不说。"
       },
       "bot_names": {
         "description": "机器人的名字和外号",
         "type": "list",
         "default": [],
-        "hint": "群友不 @、直接叫名字时算加分；让模型判断时也用这个名字。留空 = 用它的 QQ 昵称和群名片。"
+        "hint": "群友句中叫这些名字（至少两个字）算叫它：没 @ 也接（见「句中叫它名字也算叫它」）；让模型判断时也用这个名字。留空 = 用它的 QQ 昵称和群名片。"
       },
       "skip_ai": {
         "description": "别人家的 AI 不接话、不挑着接",
@@ -414,46 +657,64 @@
         "description": "收尾句（好了 / 就这样 / 睡了）不接话",
         "type": "bool",
         "default": true,
-        "hint": "别人说「好了」「就这样」「睡了」「晚安」这类说完就走的话，没 @ 它就不接、也不挑着接（被 @ 照样回）。借 jiehua 的思路"
+        "hint": "别人说「好了」「就这样」「睡了」「晚安」这类说完就走的话，没 @ 它就不接、也不挑着接（被 @ 照样回）。"
       },
       "topic_overlap": {
         "description": "接话：话题词没对上两个就扣分",
         "type": "bool",
         "default": true,
-        "hint": "不是它刚回的那个人、又没叫它名字，说的话跟它上一句的话题词对不上两个 → 接话分数扣一点。借 natural_followup 的思路"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "不是它刚回的人、又没叫它名字，说的话跟它上一句的话题词对不上两个 → 接话分数扣一点。"
       },
       "topic_penalty": {
         "description": "接话：话题词没对上两个扣几分",
         "type": "float",
         "default": 1.0,
-        "hint": "数字越大越不爱接「顺嘴说一句」的路人话；0 = 等于不扣"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "数字越大越不爱接「顺嘴说一句」的路人话；0 = 等于不扣。"
       },
       "other_overlap": {
         "description": "接话：跟群里别人刚说的话更像就扣分",
         "type": "bool",
         "default": true,
-        "hint": "这句跟它说完以后群里别人说的某一句对上两个以上的词、又比跟它上一句对上的多 → 多半在回那个人，接话分数扣一些（v0.2.0）。比如甲说「修吧，弄好再说」，乙接着说「你已经说过好几遍修好再说了」，是冲甲的，不是冲它"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "这句跟群里别人刚说的某句对上两个以上的词、又比跟它上一句更像 → 多半在回那个人，接话分数扣一些。"
       },
       "other_penalty": {
         "description": "接话：跟别人的话更像扣几分",
         "type": "float",
         "default": 2.5,
-        "hint": "扣完常常落到「拿不准」那一档，交给模型看一眼；0 = 等于不扣"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "扣完常常落到「拿不准」那一档，交给模型看一眼；0 = 等于不扣。"
       },
       "call_other": {
         "description": "接话：开头叫的是群里别人的名字就扣分",
         "type": "bool",
         "default": true,
-        "hint": "这句一开头就是群里最近说过话的别人的名字（群名片去掉后面的数字，至少两个字）→ 多半在跟那个人说，扣分（v0.2.0）。跟机器人名字有重叠的不算"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "这句一开头就是群里最近说过话的别人的名字（群名片去掉后面的数字，至少两个字）→ 多半在跟那个人说，扣分。跟机器人名字有重叠的不算。"
       },
       "call_other_penalty": {
         "description": "接话：开头叫别人扣几分",
         "type": "float",
         "default": 4.0,
-        "hint": "默认扣得比较重：叫了别人的名字，基本就不是在跟它说"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "默认扣得比较重：叫了别人的名字，基本就不是在跟它说。"
       },
       "inner_mode": {
-        "description": "接话打分（8 条理由，v0.4.0）",
+        "description": "接话打分（8 条理由）",
         "type": "string",
         "default": "shadow",
         "options": [
@@ -462,47 +723,204 @@
           "off"
         ],
         "labels": [
-          "影子：只算分、记理由，不改接不接（默认）",
-          "生效：按分数决定接不接",
-          "关：不算"
+          "影子",
+          "生效",
+          "关"
         ],
-        "hint": "没点名它的群消息（它刚说完话的接话窗口里、或者在线聊着的时候），按 8 条打分：相关 / 信息缺口 / 预期影响 / 紧迫 / 连贯 / 原创 / 平衡 / 节奏（借 Inner Thoughts 论文，全用规则算、不调模型）。影子：照旧按原来的规则接不接，打分只记下来、面板「群聊节奏 → 接话打分」能看每次的分和理由、跟实际接没接比；生效：换成按分数决定（收尾句不接、同一个人不 @ 最多接几轮、在线时挑着接的间隔和次数、省 token 照旧管）。先影子跑几天看数据再决定"
+        "subtitles": [
+          "只算分、记理由，不改接不接（默认）",
+          "按分数决定接不接",
+          "不算"
+        ],
+        "hint": "没点名它的群消息按 8 条理由打分（全用规则，不调模型）。影子：照旧按原来的规则接，分数只记下来、面板能对比；生效：按分数决定接不接。先影子跑几天再定。"
       },
       "inner_threshold": {
         "description": "接话打分：过几分接",
         "type": "float",
         "default": 3.2,
-        "hint": "每条 0~5 分，8 条取平均再乘沉默加成。分越高越不爱接；影子模式下只影响面板上「打分会不会接」"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "每条 0~5 分，8 条取平均再乘沉默加成。分越高越不爱接；影子模式下只影响面板上「打分会不会接」。"
       },
       "inner_band": {
         "description": "接话打分：线上下几分以内算拿不准",
         "type": "float",
         "default": 0.4,
-        "hint": "拿不准的：在接它的话那种，问一下判断模型（跟「接话：拿不准时让模型看一眼」同一个开关、同一个模型、同样的问法，不多花）；在线时挑着接那种，按线定。0 = 不问模型，全按线定"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "拿不准的：在接它的话那种，问一下判断模型（跟「拿不准时让模型看一眼」同一个开关、同一个模型，不多花）；挑着接那种按线定。0 = 全按线定。"
       },
       "inner_growth": {
         "description": "接话打分：沉默加成（每过一句 × 几）",
         "type": "float",
         "default": 1.02,
-        "hint": "它在这个群上次说话以后，群里别人每说一句，总分 × 这个数（论文里是 1.02）：沉默越久越想说。1 = 不加"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "它上次说话以后，群里别人每说一句，总分 × 这个数：沉默越久越想说。1 = 不加。"
       },
       "inner_growth_cap": {
         "description": "接话打分：沉默加成最多 × 几",
         "type": "float",
         "default": 1.3,
-        "hint": "1.02 × 14 句左右到 1.3。免得群里刷了一晚上以后它什么都想接"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "1.02 × 14 句左右到 1.3。免得群里刷了一晚上以后它什么都想接。"
       },
       "inner_log_days": {
         "description": "接话打分：记录留几天（每天一个文件）",
         "type": "int",
         "default": 14,
-        "hint": "每次打分（分、理由、实际接没接、事后他有没有 @ 它、模型有没有选不说）写进 data/plugin_data/astrbot_plugin_fatfish_alive/inner/ 下按天的文件，留这么多天，拿来看要不要生效、线定多少。只在你电脑上，不往外发；0 = 不写文件（面板上照样能看最近 40 次）"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "每次打分写进插件数据目录 inner/ 下按天的文件，留这么多天，拿来定要不要生效。只在本机、不往外发；0 = 不写文件（面板照样看最近 40 次）。"
+      },
+      "named_call": {
+        "description": "句中叫它名字也算叫它",
+        "type": "bool",
+        "default": true,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "群友句中叫了它的名字或外号（至少两个字）：没 @ 也接，不看它刚说没说过话。开头叫的是别人、免打扰时、别家 AI 不算；同一个群 20 秒内只接第一句。"
+      },
+      "private_closing": {
+        "description": "私聊收尾：它已经道过别就不再回",
+        "type": "bool",
+        "default": true,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "私聊里它上一句已经说了晚安 / 拜拜（30 分钟内），或者他连着道别，这句又只是「晚安 / 嗯嗯 / 谢谢」→ 不回、不调模型。带问号或别的话照回。"
+      },
+      "burst_max": {
+        "description": "群里 5 分钟里最多说几句（总闸）",
+        "type": "int",
+        "default": 5,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "被 @ / 引用 / 叫唤醒词、私聊不受限，指令回复不算。过了 6 成，挑着接越来越少；到了就只回找它的，冷场、收尾这些也不说。0 = 不限。"
+      },
+      "repeat_follow": {
+        "description": "跟复读：几个人刷同一句，它也跟一句",
+        "type": "string",
+        "default": "auto",
+        "options": [
+          "auto",
+          "on",
+          "off"
+        ],
+        "labels": [
+          "跟着档位",
+          "开",
+          "关"
+        ],
+        "subtitles": [
+          "只在「话多」档跟（安静 / 默认 / 自定义都不跟）",
+          "不管档位都跟（按下一项的概率）",
+          "不跟"
+        ],
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "2 分钟里 3 个不同的人发同一句短话（12 字以内，不带 @ / 引用 / 链接 / 长数字 / 指令）才跟，每轮一次，不调模型。免打扰、收尾冷却里不跟。"
+      },
+      "repeat_prob": {
+        "description": "跟复读：凑够了以后跟的概率",
+        "type": "float",
+        "default": 0.3,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "0~1。跟的那句算进「每个群每小时最多主动说几句」和 5 分钟总闸。"
+      },
+      "lurk_help": {
+        "description": "观望插话：有人公开求助、没人答就答一句",
+        "type": "string",
+        "default": "auto",
+        "options": [
+          "auto",
+          "on",
+          "off"
+        ],
+        "labels": [
+          "跟着档位",
+          "开",
+          "关"
+        ],
+        "subtitles": [
+          "只在「话多」档开（安静 / 默认 / 自定义都不开）",
+          "不管档位都开",
+          "关"
+        ],
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "只管「有没有人知道…」这种公开求助：挂 1 分多钟没人答才说，模型可以不说。每群每天最多 2 次、隔 2 小时以上；算进每天主动说的句数。"
+      },
+      "poke_back_prob": {
+        "description": "被戳一戳：回戳的概率",
+        "type": "float",
+        "default": 0.2,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "不调模型。同一个群 60 秒最多回一次；别家 AI 戳的、免打扰、收尾冷却里不回；装了自己接戳的插件就让路。戳完 60 秒内他说的那句按接话算。0 = 不回戳。"
+      },
+      "stale_drop": {
+        "description": "插话插晚了就不插",
+        "type": "bool",
+        "default": true,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "只管它自己挑着接的那句：想太久，群里又说了 6 句、过了 30 秒，或者过了 90 秒、中间有人说话 → 这句不发（模型的钱已花）。有人找它的照发。"
+      },
+      "poke_back": {
+        "description": "被戳一戳：回不回戳",
+        "type": "string",
+        "default": "auto",
+        "options": [
+          "auto",
+          "on",
+          "off"
+        ],
+        "labels": [
+          "跟着档位",
+          "开",
+          "关"
+        ],
+        "subtitles": [
+          "「话多」「自定义」档回戳（安静 / 默认不回）",
+          "不管档位都回（按上面的概率）",
+          "不回戳"
+        ],
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "开着时按「回戳的概率」掷。不管回不回戳，戳完 60 秒内他说的那句都按接话算。"
+      },
+      "show_advanced": {
+        "description": "显示这一组的高级项",
+        "type": "bool",
+        "default": false,
+        "hint": "关着只是收起来：改过的照样生效。"
       }
     }
   },
   "budget": {
     "description": "省 token（花得越多回得越少）",
     "type": "object",
+    "hint": "开着就行；价格、曲线、次方、每日上限这些细项（含档位管的）在这组最下面「显示这一组的高级项」里。用的不是 DeepSeek：面板「省 token」看你的模型按什么价算。",
+    "condition": {
+      "alive.show_advanced": true
+    },
+    "collapsed": true,
     "items": {
       "enable": {
         "description": "开启省 token（掷骰子决定回不回）",
@@ -514,96 +932,150 @@
         "description": "花到多少美元 意愿掉到一半左右（档位管）",
         "type": "float",
         "default": 0.45,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 0.25 / 默认 0.45 / 话多 0.9）。想按这里填的来：最上面「档位」选「自定义」。按最近「统计窗口」小时里花的钱算。默认 0.45：花 $0.45 时回复意愿约 55%。填 0 = 不省（意愿一直 100%）。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 0.25 / 默认 0.45 / 话多 0.9）。按「统计窗口」里花的钱算：花到这么多，意愿约 55%。0 = 不省。按美元填（1 美元约 7.2 元）。"
       },
       "shape": {
         "description": "曲线形状",
         "type": "float",
         "default": 0.6,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "小于 1：一开始掉得快，之后越来越慢。越小越平。一般不用改。"
       },
       "floor": {
         "description": "意愿的底线（档位管）",
         "type": "float",
         "default": 0.1,
-        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 0.05 / 默认 0.1 / 话多 0.2）。想按这里填的来：最上面「档位」选「自定义」。再怎么花也留着的意愿（0~1）。默认 0.1 = 10%。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "【档位管】档位不是「自定义」时这项不看，按档位走（安静 0.05 / 默认 0.1 / 话多 0.2）。再怎么花也留着的回复意愿（0~1）。"
       },
       "window_hours": {
         "description": "统计窗口（小时）",
         "type": "int",
         "default": 24,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "按最近这么多小时花的钱算意愿。「重新算」过了这么久也自动失效。最多 168（7 天）。"
       },
       "power_private": {
         "description": "私聊的次方",
         "type": "float",
         "default": 0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "回复概率 = 意愿 ^ 次方。次方越小越不受影响；0 = 永远回（默认：私聊每条都回）。"
       },
       "power_direct": {
         "description": "群里找它（@ / 引用 / 唤醒词）的次方",
         "type": "float",
         "default": 0.1,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "默认 0.1：被找的时候几乎都回（意愿 55% 时 94%，掉到底线也有 79%）。下面「有人找它就一定回」开着时，私聊和群里找它都不掷，这一项不管用。"
       },
       "never_skip_sought": {
         "description": "有人找它就一定回（不掷骰子）",
         "type": "bool",
         "default": true,
-        "hint": "私聊、群里 @ / 引用 / 叫它名字（唤醒词）的，不管最近花了多少都回 —— 跳过找它的人，对方那边看就是它突然不理人了。省 token 只省它自己想插嘴、接话、冒泡的那些。关掉 = 跟 v0.4.2 以前一样，群里找它也按上面的次方掷（v0.4.3）。"
+        "hint": "私聊、群里 @ / 引用 / 唤醒词找它的，不管花了多少都回；省 token 只省它自己想插嘴、接话、冒泡的。关掉：找它的也按「次方」掷骰子。"
       },
       "power_follow": {
         "description": "接话的次方（没 @ 但在接它的话）",
         "type": "float",
         "default": 2.5,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "群聊节奏插件判断「在接它的话」时会标成接话（fatfish_kind = follow）。"
       },
       "power_chat": {
         "description": "插话的次方（没人找它 它自己想接一句）",
         "type": "float",
         "default": 3.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "群聊节奏插件标的 chat；AstrBot 自带的「主动回复」这种没人找它的也按插话算。"
       },
       "power_extra": {
         "description": "冒泡 / 主动找人的次方",
         "type": "float",
         "default": 3.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "别的插件主动发言时标成 extra。"
       },
       "skip_window_min": {
         "description": "被跳过后多少分钟内又来找 算「执着」",
         "type": "int",
         "default": 15,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "同一个人在同一个会话被跳过以后，这么多分钟内又来找它（私聊 / @ / 接话）：每被跳过一次，概率开一次平方根（越执着越容易回），回了就清零。填 0 = 不开方。"
+      },
+      "model_prices": {
+        "description": "按模型的价格（一行一个：模型名关键字 = 输入,命中,输出）",
+        "type": "list",
+        "default": [],
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "美元 / 百万 token，比如「gpt-4o = 2.5,1.25,10」。先比这里，再比内置价表（DeepSeek、GPT、Claude、Gemini、通义、智谱、Kimi、豆包），都对不上按下面三个价。"
       },
       "price_miss": {
         "description": "输入价格：没命中缓存（美元 / 百万 token）",
         "type": "float",
         "default": 0.15,
-        "hint": "默认按 DeepSeek（deepseek-flash）的价格。换了模型就改成它的价格。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "没对上「按模型的价格」和内置价表时按这三个价（默认按 DeepSeek）。改过它们 = 没写进「按模型的价格」的模型都按它们算。"
       },
       "price_hit": {
         "description": "输入价格：命中缓存（美元 / 百万 token）",
         "type": "float",
         "default": 0.003,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "同一段开头（人设、聊天记录）反复发，模型那边会缓存，命中的部分便宜很多。"
       },
       "price_out": {
         "description": "输出价格（美元 / 百万 token）",
         "type": "float",
         "default": 0.6,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "机器人说的话（含推理模型的思考部分）按这个价。"
       },
       "peak_enable": {
         "description": "DeepSeek 峰谷价：高峰时段价格翻倍",
         "type": "bool",
         "default": true,
-        "hint": "高峰 = 工作日 UTC 01:00–04:00、06:00–10:00（北京时间 9–12 点、14–18 点）。不用 DeepSeek 就关掉。"
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "高峰 = 工作日北京时间 9–12、14–18 点（UTC 01–04、06–10）。只乘 DeepSeek 官方接口（api.deepseek.com）的调用，第三方托管、别家模型不乘。"
       },
       "peak_mult": {
         "description": "高峰时段价格乘几",
         "type": "float",
         "default": 2.0,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "DeepSeek 高峰时段是原价的 2 倍。"
       },
       "peak_hours_utc": {
@@ -613,18 +1085,27 @@
           "01:00-04:00",
           "06:00-10:00"
         ],
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "一行一段，比如「01:00-04:00」。北京时间减 8 小时就是 UTC。"
       },
       "peak_free_days": {
         "description": "按原价算的日子（法定节假日）",
         "type": "list",
         "default": [],
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "一行一个日期，比如「2026-10-01」。这天全天按原价算。"
       },
       "full_default_hours": {
         "description": "「火力全开」默认开几小时",
         "type": "float",
         "default": 3,
+        "condition": {
+          "show_advanced": true
+        },
         "hint": "「/省token 火力全开」后面不写小时数时用这个。火力全开时所有场合都不掷（最多 72 小时，再长用「一直」）。"
       },
       "free_users": {
@@ -632,172 +1113,416 @@
         "type": "list",
         "default": [],
         "hint": "这些人找它永远回。AstrBot 的管理员本来就不限，不用填。"
+      },
+      "group_daily_usd": {
+        "description": "每个群每天最多花多少（美元，0 = 不限）",
+        "type": "float",
+        "default": 0,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "超了只压这个群里它自己想说的（接话、插话、冒泡），有人 @ / 引用 / 私聊找它照回。日期跟 AstrBot 的时区；装了 cost_control 这类让给它管。"
+      },
+      "user_daily_usd": {
+        "description": "每个人每天最多花多少（美元，0 = 不限）",
+        "type": "float",
+        "default": 0,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "一个人在所有群和私聊里花的加起来算。超了只压它主动接这个人的话、插话、冒泡，他 @ / 私聊找它照回。"
+      },
+      "currency": {
+        "description": "显示货币",
+        "type": "string",
+        "default": "CNY",
+        "options": [
+          "CNY",
+          "USD"
+        ],
+        "labels": [
+          "人民币",
+          "美元"
+        ],
+        "subtitles": [
+          "按下面的汇率折算显示",
+          "跟以前一样按美元显示"
+        ],
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "只管面板、/省token、日志里的金额怎么写；配置里的价格、半价点、每日上限照旧按美元填。"
+      },
+      "fx_rate": {
+        "description": "汇率（1 美元 = 多少人民币）",
+        "type": "float",
+        "default": 7.2,
+        "condition": {
+          "show_advanced": true
+        },
+        "hint": "手填的，只用来把美元折成人民币显示（不联网查）。"
+      },
+      "show_advanced": {
+        "description": "显示这一组的高级项",
+        "type": "bool",
+        "default": false,
+        "hint": "关着只是收起来：改过的照样生效。"
       }
     }
   },
   "guard": {
-    "description": "兜底（报错拦截 / 空回复救援 / 草稿外泄 / 去 AI 腔）",
+    "description": "兜底（报错拦截 / 空回复救援 / 发出去之前洗干净）",
     "type": "object",
+    "hint": "默认都开着（去 AI 腔、去 emoji、报错私信管理员默认关），一般不用动。报错、思考、工具调用标记对所有回复都管；别的只动模型的回复，别的插件的指令回复不碰。",
+    "condition": {
+      "alive.show_advanced": true
+    },
+    "collapsed": true,
     "items": {
       "enable": {
         "description": "开启兜底",
         "type": "bool",
         "default": true,
-        "hint": "关掉以后下面几项都不做"
+        "hint": "关掉以后下面几项都不做。"
       },
       "block_errors": {
         "description": "框架报错不发出去",
         "type": "bool",
         "default": true,
-        "hint": "AstrBot 调模型出错时会把「Error occurred during AI execution…」这类报错原样发到聊天里。开着就拦下来不发（日志里留一条）"
+        "hint": "AstrBot 调模型出错时会把「Error occurred during AI execution…」这类报错原样发到聊天里。开着就拦下来不发（日志里留一条）。"
+      },
+      "block_plugin_errors": {
+        "description": "插件报错不发到群里",
+        "type": "bool",
+        "default": true,
+        "hint": "别的插件出错时 AstrBot 会往聊天里发「:( 在调用插件…时出现异常」。开着：群里不发，私聊换成一句系统提示，日志和面板记下是哪个插件。调试插件时可以关掉。"
       },
       "rescue_empty": {
         "description": "空回复救援",
         "type": "bool",
         "default": true,
-        "hint": "模型只回了 <think> 思考、没有正文（或者什么都没回）时，补调一次模型要一句正文；还是空就不发"
+        "hint": "模型只回了思考、洗完只剩标记 / 抄来的格式（或者什么都没回）时，补调一次模型要一句正文；还是空就不发。每天的上限、冷却在下面。"
       },
       "rescue_timeout_sec": {
         "description": "空回复救援：补调模型最多等几秒",
         "type": "float",
         "default": 25.0,
-        "hint": "补调的那一次模型调用的超时"
+        "hint": "补调的那一次模型调用的超时。"
+      },
+      "rescue_daily_max": {
+        "description": "空回复救援：每天最多补调几次",
+        "type": "int",
+        "default": 40,
+        "hint": "模型一直抽风时别每条都多花一次钱。按 AstrBot 的时区分天，重启不清零，没补成的不算；到了就不补（私聊照旧说一声）。0 = 不补。"
+      },
+      "rescue_cooldown_sec": {
+        "description": "空回复救援：同一个会话几秒内只补一次",
+        "type": "int",
+        "default": 60,
+        "hint": "同一个群 / 私聊里补调过一次以后，这么多秒内再空回就不补了（私聊照旧说一声）。0 = 不限。"
+      },
+      "rescue_provider": {
+        "description": "空回复救援：补调用哪个模型（选个便宜的）",
+        "type": "string",
+        "default": "",
+        "_special": "select_provider",
+        "hint": "补的那句会替它发出去（带人设）：选个稳的、不开思考的。留空 = 用对话模型（往往最贵），主模型抽风时补调多半也一起抽。"
       },
       "strip_draft": {
         "description": "草稿外泄：回复开头的英文草稿去掉",
         "type": "bool",
         "default": true,
-        "hint": "v0.4.1：模型不开思考时，偶尔把「想一下再答」的英文草稿写进回复开头（「Question: … Answer: … Short.」，下面才是真正的回话）。开着：发出去之前去掉开头的草稿行（只有标点的行、英文标签开头而且英文为主的行）；整条都是草稿 → 跟空回一样补调一次（「空回复救援」开着时），还是没有就不发。后面剩下纯英文（对方在用英文聊）、写代码的不动；只管开头"
+        "hint": "模型偶尔把英文草稿（「Question: … Answer: …」）写进回复开头。开着：发之前去掉开头的草稿行；整条都是草稿就跟空回一样补调一次。纯英文聊天、代码不动。"
       },
       "strip_ai_tone": {
         "description": "去 AI 腔（默认关）",
         "type": "bool",
         "default": false,
-        "hint": "开了以后：回话前提醒模型别用客服腔，发出去前也把「作为一个AI」「希望对你有帮助」这类句子去掉。默认关：语气交给人设自己管，插件不替你决定"
+        "hint": "开了以后：发出去前按句去掉「作为一个AI」「希望对你有帮助」这类客服腔（词表在下面），删光了就原样发；不往提示里加话。默认关：语气交给人设自己管。"
       },
       "fail_notice": {
         "description": "私聊回不上时说一声（系统提示）",
         "type": "bool",
         "default": true,
-        "hint": "私聊里模型出错、空回补救也没要到、整条都是草稿时，以前什么都不发 —— 对方那边就是它突然不理人了。开着：换成一句系统提示（同一个人隔一阵才再说一次；群里照旧不发）。v0.4.3"
+        "hint": "私聊里模型出错、空回补救也没要到、整条都是草稿时，换成一句系统提示（同一个人隔一阵才再说；群里照旧不发）。关掉：什么都不发。"
       },
       "fail_notice_min": {
         "description": "私聊回不上时说一声：同一个人隔多少分钟才再说",
         "type": "int",
         "default": 30,
-        "hint": "模型挂了一阵子的时候，同一个人连着发几条也只提示一次"
+        "hint": "模型挂了一阵子的时候，同一个人连着发几条也只提示一次。"
       },
       "fail_notice_text": {
         "description": "私聊回不上时说的那句（留空用默认）",
         "type": "string",
         "default": "",
         "hint": "默认：（系统提示）这会儿连不上模型，刚才那条没回上，过一会儿再发一次试试。"
+      },
+      "no_stream": {
+        "description": "活人感管的几轮不走流式",
+        "type": "bool",
+        "default": true,
+        "hint": "「流式输出」开着时，被 @ / 私聊、群聊节奏接的那几轮改成整段生成完再发（只改那一轮，不改你的设置）：不然兜底、[[不说]]、发消息都管不到。流式关着的不受影响。"
+      },
+      "strip_think": {
+        "description": "去掉漏出来的思考过程",
+        "type": "bool",
+        "default": true,
+        "hint": "<think> / <reasoning> / <thought> 这类标签和里面的思考：成对的整段去，只剩闭合标签的去掉它前面那段；代码块、引号里的不动。只剩思考就补调一次。"
+      },
+      "strip_tool_markup": {
+        "description": "去掉工具调用标记",
+        "type": "bool",
+        "default": true,
+        "hint": "DeepSeek 偶尔把工具调用写进正文（<｜DSML｜…>、<｜tool▁calls▁begin｜>），还有「[object Object]」：发之前去掉，截断的半截也去；代码块里的不动。只剩标记就补调一次。"
+      },
+      "strip_echo": {
+        "description": "去掉抄来的群聊记录格式",
+        "type": "bool",
+        "default": true,
+        "hint": "模型照着上下文写的「[昵称/21:03:15]:」「[DIRECTED AT YOU]」「[Image]」、整段 system_reminder 去掉，「[At: 名字]」换成文字「@名字」；别的插件的方括号不碰。"
+      },
+      "dedupe": {
+        "description": "不复读自己",
+        "type": "bool",
+        "default": true,
+        "hint": "跟她 10 分钟内发过的最近 5 条几乎一样：有人 @ / 叫她 / 私聊就补调一次，自己挑着接的那条直接不发；私聊补不到照发。一条里同一句连着刷 3 遍以上折成 1 遍。"
+      },
+      "trim_truncated": {
+        "description": "被字数上限截断的回复切到句末",
+        "type": "bool",
+        "default": true,
+        "hint": "模型因为 max_tokens 停在半句时，切到最近的句号 / 问号 / 换行；最多切掉三成，切不了照发。读不到停止原因的（流式、部分服务商）不管。"
+      },
+      "tone_words": {
+        "description": "去 AI 腔：要删的套话",
+        "type": "list",
+        "default": [
+          "希望对你有帮助",
+          "希望对您有帮助",
+          "希望能帮到你",
+          "希望能帮到您",
+          "希望我的回答对你有所帮助",
+          "希望以上内容对你有帮助",
+          "如果你还有其他问题",
+          "如果您还有其他问题",
+          "如果还有其他问题",
+          "如有其他问题",
+          "有什么可以帮你的吗",
+          "有什么可以帮您的吗",
+          "还有什么可以帮你的吗",
+          "还有什么需要帮忙的吗",
+          "请随时告诉我",
+          "欢迎随时提问",
+          "随时为你服务",
+          "随时为您服务",
+          "感谢您的理解",
+          "感谢你的理解",
+          "很抱歉给您带来不便",
+          "给您带来不便深表歉意",
+          "我理解您的感受",
+          "我理解你的感受",
+          "作为一个人工智能语言模型",
+          "作为一个AI语言模型",
+          "我只是一个AI",
+          "我只是一个人工智能"
+        ],
+        "hint": "「去 AI 腔」开着才用。一行一句：回复里那一小句基本就是这句套话（多出来的不超过 2 个字）才删，删光了就原样发。少于 2 个字的不算。"
+      },
+      "extra_strip": {
+        "description": "发出去之前从开头 / 结尾删掉这些字",
+        "type": "list",
+        "default": [],
+        "hint": "一行一段原文，比如「（笑）」：回复开头或结尾正好是它就删掉（只删开头结尾、按原文，不收正则），对话记录里也改掉；少于 2 个字的不管。"
+      },
+      "strip_emoji": {
+        "description": "去掉 emoji（默认关）",
+        "type": "bool",
+        "default": false,
+        "hint": "回复里的 emoji 表情符号去掉（颜文字、★♪ 这类符号、中文标点不动），对话记录里也改掉；删光了就原样发。"
+      },
+      "group_max_chars": {
+        "description": "群里一条回复最多几个字（0 = 不限）",
+        "type": "int",
+        "default": 0,
+        "hint": "填了以后群里模型的回复超过这么多字，就切到上限以内最后一个句末，后面的不发（对话记录不改；最少按 20 字算）。写长文、贴代码的群别开。"
+      },
+      "wash_tool_send": {
+        "description": "模型用工具发的话也洗干净",
+        "type": "bool",
+        "default": true,
+        "hint": "模型有时用 send_message_to_user 工具直接发话（不经过发送前）：开着就照样去思考 / 标记 / 草稿这些，洗空了这次不发；群聊节奏也记下她说过。跨会话、带图的不动。"
+      },
+      "notify_admin": {
+        "description": "报错私信 AstrBot 管理员（默认关）",
+        "type": "bool",
+        "default": false,
+        "hint": "Key 无效、欠费这类要人处理的报错（或 10 分钟同一类 ≥ 5 次）私信管理员 ID（AstrBot 配置 → 访问控制）里的 QQ 号：只有类别、次数、打码的会话和报错开头，没有群友原话。"
+      },
+      "notify_gap_min": {
+        "description": "报错私信管理员：同一类隔多少分钟才再发",
+        "type": "int",
+        "default": 360,
+        "hint": "默认 360 = 6 小时一类最多一条（最少 10 分钟）；每天所有类加起来最多 10 条。"
       }
     }
   },
   "send": {
-    "description": "发消息（打字节奏 / 打字刹车 / 群里引用哪条）",
+    "description": "发消息（自己分段 / 打字节奏 / 打字刹车 / 群里引用哪条）",
     "type": "object",
+    "hint": "自己分段新装默认开：一段回话切成两三条发（开着时别开 AstrBot 的「分段回复」）；打字节奏、打字刹车默认关。",
+    "condition": {
+      "alive.show_advanced": true
+    },
+    "collapsed": true,
     "items": {
       "enable": {
         "description": "开启发消息这一块",
         "type": "bool",
         "default": true,
-        "hint": "关掉以后下面三样都不管，发消息完全照 AstrBot 原来的样子。打字节奏、打字刹车本来就默认关；引用默认只在你开了 AstrBot 的「引用回复」时才管"
+        "hint": "关掉以后下面几样都不管，发消息完全照 AstrBot 原来的样子。打字节奏、打字刹车本来就默认关。"
       },
       "typing_human": {
         "description": "打字节奏（默认关）",
         "type": "bool",
         "default": false,
-        "hint": "开了以后每条按「字数 ÷ 每秒几个字」等一会儿再发，第一条先「读」完对方的话（每秒 15 字，0.6~2 秒）、扣掉模型已经想过的时间；每条 0.6 秒到下面的上限。分段交给 AstrBot 的「分段回复」（配置 → 平台设置）：AstrBot 每段前面睡的「分段间隔」会算进打字时间，只补差的，不会两边都等；建议把 AstrBot 的分段间隔调小（比如 0.3,0.8）。没开分段回复就是整段当一条算（最多等上限那么久）。流式输出不管"
+        "hint": "开了以后每条按「字数 ÷ 每秒几个字」等一会儿再发（每条 0.6 秒到上限），扣掉模型想过的时间。用 AstrBot 的「分段回复」时分段间隔建议调小（如 0.3,0.8）。"
       },
       "typing_cps": {
         "description": "打字节奏：每秒打几个字",
         "type": "float",
         "default": 2.5,
-        "hint": "真人手机打字大概每秒 2~3 个字；每条再随机快慢 ±20%。不算空格和 [图片] 这类标记"
+        "hint": "真人手机打字大概每秒 2~3 个字；每条再随机快慢 ±20%。不算空格和 [图片] 这类标记。"
       },
       "typing_max_sec": {
         "description": "打字节奏：一条最多等几秒",
         "type": "float",
         "default": 7.0,
-        "hint": "再长的一段也最多等这么久"
+        "hint": "再长的一段也最多等这么久。"
       },
       "typing_brake": {
         "description": "打字刹车（默认关）",
         "type": "bool",
         "default": false,
-        "hint": "她分段发、还没发完，对方又说话了 → 后面没发的段落不发了，下一轮一起回：他把她在回的那句撤回了；他又说「算了 / 不用了 / 不是问这个」（这段打到 80% 以前都停）；他又说了一句正经的、会再回他的（不是「嗯 / 哈哈 / 好的」，只在这段刚开打或两段之间停）；群里她打字的时候又来了好几句。第一段一定发。没发的不会记进对话记录（下一轮她知道自己没说完）。要配合 AstrBot 的「分段回复」才有用"
+        "hint": "她分段发、还没发完，对方又说话了（撤回、说「算了」、又问了句正经的、群里又来好几句）→ 后面没发的不发，下一轮一起回。要分段发才有用。"
       },
       "brake_flood": {
         "description": "打字刹车：群里又来了几句就不往下发",
         "type": "int",
         "default": 5,
-        "hint": "她分段发的时候，群里（不算她自己）又来了这么多句 → 话题多半过去了，后面的不发了（两段之间看）"
+        "hint": "她分段发的时候，群里（不算她自己）又来了这么多句 → 话题多半过去了，后面的不发了（两段之间看）。"
       },
       "quote_mode": {
         "description": "群里引用哪条",
         "type": "string",
-        "default": "smart",
+        "default": "always",
         "options": [
-          "smart",
           "always",
+          "smart",
           "off"
         ],
         "labels": [
-          "跟着 AstrBot 的「引用回复」：开了才管",
-          "插件自己定（不管 AstrBot 开没开）",
+          "需要时才引用",
+          "跟着 AstrBot 的引用回复",
           "不管"
         ],
-        "hint": "规则：只引用「找她的那一条」（@ 她 / 叫她 / 回复她 / 接着跟她聊），攒了好几条时引用找她的那条、不是最后补的一句；好几个人在等她回 → 她这句提到谁就引用谁，一定引用；她自己插话不引用；只有一个人、一来一回不引用；私聊不引用。smart（默认）：你开了 AstrBot 的「引用回复」（配置 → 平台设置）才按上面的规则换掉 AstrBot 插的那个引用，没开就什么都不做；always：AstrBot 没开也按规则加；off：完全照 AstrBot"
+        "subtitles": [
+          "活人感自己判断：群里有人插话、几个人在等她时才挂（新装默认）",
+          "AstrBot 开了「引用回复」才管",
+          "完全照 AstrBot"
+        ],
+        "hint": "只引用「找她的那一条」；几个人在等她回时，她提到谁就引用谁；她自己插话、一来一回、私聊不挂。升级上来的老配置存的值不变。"
       },
       "halt": {
-        "description": "撤回 / 算了：剩下的不发（v0.4.0）",
+        "description": "撤回 / 算了：剩下的不发",
         "type": "bool",
         "default": true,
-        "hint": "她正在分段发（AstrBot 每段发一次），他把她在回的那句撤回了，或者又明确说了「算了 / 不用了 / 别说了 / 不用回了 / 当我没说」这类（开头就是；「我算了一下」不算；@ 别人说的不算）→ 这段和后面没发的都不发了，第一段已经发出去了也一样。只是又补了一句（不是叫停）不归这里，归下面的打字刹车（默认关）。对话记录只留发出去的；一段都没发 → 这一轮都不进对话记录"
+        "hint": "她正在分段发，他把她在回的那句撤回了，或开头就说「算了 / 不用了 / 别说了」→ 这段和后面没发的都不发。只是又补了一句不归这里（那是打字刹车）。对话记录只留发出去的。"
+      },
+      "typing_status": {
+        "description": "私聊等它回的时候显示「正在输入」",
+        "type": "bool",
+        "default": true,
+        "hint": "私聊里攒完、各道检查都放行以后，每 4 秒告诉 QQ「对方正在输入…」，到发出第一段为止（最多 60 秒）。QQ 端不认就 1 小时内不再试。不花 token。"
+      },
+      "ack_emoji": {
+        "description": "群里等久了给 @ 它的那条贴个表情（默认关）",
+        "type": "bool",
+        "default": false,
+        "hint": "群里有人 @ 它、5 秒还没回：给那条消息贴个表情回应，发出第一段就撤掉。群里人人都看得到，所以默认关。"
+      },
+      "self_split": {
+        "description": "自己分段：一段回话切成两三条发",
+        "type": "bool",
+        "default": true,
+        "hint": "颜文字、括号引号里的、代码、网址不拆，图单独一条；少于 25 字或只有一句不切；刹车 / 叫停 / 打字节奏照常。开着时别开 AstrBot 的「分段回复」。"
+      },
+      "split_max": {
+        "description": "自己分段：最多切成几条",
+        "type": "int",
+        "default": 3,
+        "slider": {
+          "min": 1,
+          "max": 8,
+          "step": 1
+        },
+        "condition": {
+          "self_split": true
+        },
+        "hint": "字多才多切（大约每 40 个字多一条），最多这么多条；1 = 不切。"
+      },
+      "trim_period": {
+        "description": "段尾的句号去掉",
+        "type": "bool",
+        "default": true,
+        "hint": "每条发出去之前去掉末尾的单个「。」和开头孤立的冒号；「。。。」、只有一两个字的「嗯。」、数字英文后面的不动。对话记录照原文。"
       }
     }
   },
   "compat": {
     "description": "兼容（装了同类插件时让路）",
     "type": "object",
+    "hint": "装了同类插件会自动让路，日志和面板写明装了谁；一般不用动。",
+    "condition": {
+      "alive.show_advanced": true
+    },
+    "collapsed": true,
     "items": {
       "auto_yield": {
         "description": "检测到同类插件自动让路",
         "type": "bool",
         "default": true,
-        "hint": "装了并启用同类插件时自动让路，面板和日志会写明因为装了谁：group_chat_plus / SpectreCore / Heartflow / natural_followup / jiehua → 群聊节奏和攒一攒让路；angel_heart（天使之心）→ 群聊节奏、攒一攒、省 token 的拦截都让路（省 token 照样记账）；reply_merge（思维链式消息防抖）、qq_enhance（QQ 能力增强，它的「消息防抖」开着时）→ 只让攒一攒（两个都在合并连发的消息，叠在一起会多等、互相打断）"
+        "hint": "装了同类插件就让路：读空气类（group_chat_plus 等）→ 群聊节奏和攒一攒；angel_heart → 再加省 token 的拦截（照样记账）；reply_merge、qq_enhance → 只让攒一攒。"
       },
       "force_gather": {
         "description": "强制开攒一攒（不让路）",
         "type": "bool",
         "default": false,
-        "hint": "开了以后，即使检测到同类插件，攒一攒也照常工作"
+        "hint": "开了以后，即使检测到同类插件，攒一攒也照常工作。"
       },
       "force_rhythm": {
         "description": "强制开群聊节奏（不让路）",
         "type": "bool",
         "default": false,
-        "hint": "开了以后，即使检测到同类插件，群聊节奏也照常工作（注意：两个都在主动接话，可能重复回）"
+        "hint": "开了以后，即使检测到同类插件，群聊节奏也照常工作（两个都在主动接话，可能重复回）。"
       },
       "force_budget": {
         "description": "强制开省 token 的拦截（不让路）",
         "type": "bool",
         "default": false,
-        "hint": "装了 angel_heart 时省 token 默认只记账、不拦（它放行一条回复前会先登记「处理中」，被我们拦下它要等 300 秒兜底才恢复）。开了这项就照常拦"
+        "hint": "装了 angel_heart 时省 token 只记账、不拦；装了 cost_control / token_controller 时按群 / 按人的每日上限让给它们。开了这项就照常拦。"
       },
       "extra_plugins": {
         "description": "另外要让路的插件（目录名里的关键字）",
         "type": "list",
         "default": [],
-        "hint": "除了上面那几个，还有哪些同类插件装了就让路（群聊节奏和攒一攒）：填目录名里的一段，比如 smoothchat"
+        "hint": "除了上面那几个，还有哪些同类插件装了就让路（群聊节奏和攒一攒）：填目录名里的一段，比如 smoothchat。"
       },
       "force_send": {
-        "description": "强制开：发消息（打字节奏 / 刹车）不让路",
+        "description": "强制开：发消息（打字节奏 / 刹车 / 分段）不让路",
         "type": "bool",
         "default": false,
-        "hint": "装了「对话分段 Pro」这类自己发前几段的插件时，发消息那块默认让路（它绕过 event.send，打字节奏和刹车管不到）；确定不冲突就打开"
+        "hint": "装了对话分段 Pro 时发消息整块让路；装了输出增强只让打字节奏、装了智能分段让刹车 / 叫停，这两家也让自己分段。确定不冲突就打开。"
       }
     }
   }

@@ -24,11 +24,17 @@
 
 import re
 
-from .rhythm import (
+from .rhythm import (  # noqa: F401  CLOSING_WORDS / ACK / CLOSE_ANY 照旧从这里也拿得到（B7 挪进了 rhythm）
+    ACK,
+    CLOSE_ANY,
     CLOSING_WORDS,
+    HELP,  # （B8）观望插话也认公开求助：挪进了 rhythm，这里照旧拿得到（同一个对象）
     QUESTION,
+    _core,
+    _exchange,
     bigrams,
     calls_other,
+    closing_any,
     other_overlap,
     short_name,
 )
@@ -47,21 +53,11 @@ NAMES = {
 MODES = ("shadow", "live", "off")
 MODE_NAME = {"shadow": "影子", "live": "生效", "off": "关"}
 
-# 求助 / 求推荐 / 问看法 / 着急：这几类是「开口有用」「要现在说」的信号
-HELP = re.compile(
-    r"有没有人|有人(?:知道|懂|会|用过|试过)|谁(?:知道|懂|会|有)|求助|求问|求推荐|求个|请问|帮我|帮忙|"
-    r"怎么办|咋办|咋整|推荐(?:一下|个|下)?"
-)
+# 求助 / 求推荐 / 问看法 / 着急：这几类是「开口有用」「要现在说」的信号（求助 HELP 在 B8 挪进了 core/rhythm.py，上面引进来）
 OPINION = re.compile(r"你觉得|大家觉得|怎么看|好不好|行不行|对吧|是吧|对不对|有道理吗")
 URGENT = re.compile(r"急|赶紧|快点|马上|救命|在吗|在不在|快来|速来|有人吗")
-# 只是应一声（跟打字刹车那个差不多，多了「谢谢」「啊这」这种；几个连着说也算：「好的谢谢」「哈哈哈 草」）
-ACK = re.compile(
-    r"(?:(?:嗯+|哦+|噢+|喔+|好+的?|好吧|行+|ok+|收到|哈+|嘿+|嘻+|呵+|h+|2333*|666*|6+|草|笑死|确实|是的|对+|"
-    r"谢谢|多谢|感谢|谢了|thx|xswl|啊这|牛|强|绝了|可以|懂了|明白了?|知道了)[!！。.~～?？,，、]*)+",
-    re.IGNORECASE,
-)
-# 收尾句：「好了 / 睡了 / 晚安」，几个连着说也算（「好了睡了」）
-CLOSE_ANY = re.compile(r"^(?:(?:" + CLOSING_WORDS + r")[!！。.~～,，…啦了哦呀吧\s]*)+$")
+# 只是应一声（ACK）、连着说的收尾句（CLOSE_ANY）、一来一回（_exchange）：B7 挪进了 core/rhythm.py（群聊节奏的接话 / 挑着接也要用，
+# 那个文件的单测按文件单独加载、不能 import 这里），这里从 rhythm 引，用法和结果都不变
 # 在说它刚才的话（「你说的」「你刚才」）：在它说完的窗口里算跟它有关
 REF_BOT = re.compile(r"你(?:说的|刚才|刚刚|上面|那句|之前说|讲的|的意思)")
 # 对词（「接了它的词」「跟别人的话更像」）时不算的两字词：指人、指时间的虚词，不是话题（群聊节奏原来那套不动）
@@ -70,13 +66,9 @@ IT_STOP = set(
 )
 
 
-def _core(text):
-    return re.sub(r"\[[^\]]*\]|\s", "", str(text or ""))
-
-
 def is_closing(text):
-    t = re.sub(r"\s+", "", str(text or ""))
-    return bool(t) and len(t) <= 16 and bool(CLOSE_ANY.match(t))
+    """收尾句，几个连着说的也认（「好了睡了」；同 rhythm.closing_any）"""
+    return closing_any(text)
 
 
 def _clamp(v):
@@ -100,26 +92,6 @@ def boost_of(quiet, growth=1.02, cap=1.3):
     if g <= 1.0 or c <= 1.0:
         return 1.0
     return round(min(c, g ** max(0, int(quiet))), 3)
-
-
-def _exchange(history, uid):
-    """他是不是在跟某个人一来一回（最近 4 句别人的话只有他和另一个人、轮流说、最后一句是那个人）→ 那个人的名字 / ""。
-    只看它上次说话以后的（它插在中间说过话就不算一来一回）"""
-    tail = []
-    for h in reversed(list(history or ())[-8:]):
-        if h.get("role") == "assistant":
-            break
-        if h.get("role") == "user":
-            tail.append(h)
-        if len(tail) >= 4:
-            break
-    tail.reverse()
-    us = [str(h.get("uid")) for h in tail]
-    if len(us) < 2 or len(set(us)) != 2 or str(uid) not in us or us[-1] == str(uid):
-        return ""
-    if any(us[i] == us[i + 1] for i in range(len(us) - 1)):
-        return ""
-    return str(tail[-1].get("name") or "别人")
 
 
 def evaluate(
@@ -397,7 +369,7 @@ def evaluate(
 def verdict(total, threshold=3.2, band=0.4):
     """总分 → take（过线够多）/ skip（差得多）/ maybe（线上下 band 以内，拿不准）"""
     t, b = float(threshold), max(0.0, float(band))
-    hi, lo = round(t + b, 6), round(t - b, 6)  # 3.2 + 0.4 不能算成 3.6000000000000005
+    hi, lo = round(t + b, 6), round(t - b, 6)  # 3.2 + 0.4 不能算成比 3.6 多一点点（浮点误差）
     if total >= hi:
         return "take"
     if total < lo:

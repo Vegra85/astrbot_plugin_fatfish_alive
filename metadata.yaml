@@ -1,8 +1,8 @@
 name: astrbot_plugin_fatfish_alive
 display_name: 鱼力max · 活人感
-desc: 让机器人在 QQ 群里像真人：连发攒一攒再回、没 @ 也会接话、该闭嘴时闭嘴、花多了少说；新手选个档位就能用。（原「大肥鱼 · 活人感」）细节和配置见 README。
-short_desc: 群里像个真人：会攒、会接、会闭嘴，花多了少说
-version: v0.5.3
+desc: 让机器人在 QQ 群里像个真人：同一个人连发的几条等他说完只回一次（按人攒，撤回、正在输入都认），没 @ 但在接它的话也接，别人之间说话、「好的谢谢」不插嘴，花得多了少说，报错和思考过程不进群。装上就能用，什么都不用填，新手只调「档位」（安静 / 默认 / 话多）；建议给判断选一个便宜的模型，额外的模型调用每天有上限、失败的不扣。和鱼力max 其他插件一起装会自动分工让路。（原「大肥鱼 · 活人感」）
+short_desc: 群里像个真人：连发只回一次、会接话、会闭嘴、花多了少说
+version: v0.6.0
 author: Vegra85
 repo: https://github.com/Vegra85/astrbot_plugin_fatfish_alive
 license: MIT
@@ -10,11 +10,13 @@ astrbot_version: ">=4.29,<5"
 support_platforms:
   - aiocqhttp
 social_link: https://github.com/Vegra85
-category: 娱乐
+category: ai_context
 tags:
   - 鱼力max
   - 大肥鱼
   - DeepSeek
-  - 群聊
   - 拟人
+  - 主动回复
+  - 消息防抖
+  - 群聊
   - 接话

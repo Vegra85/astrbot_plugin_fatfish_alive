@@ -17,12 +17,22 @@
                     好几个人在等她回 → 她这句里提到了谁就引用谁的（没提就引用这一轮在回的那个人），一定引用（分得清回谁）；
                     她自己插话（没人找她）→ 不引用；只有一个人、找她那条之后群里没别人说话（一来一回）→ 不引用；私聊不引用。
 
+B10（发消息：自己分段 + 发送细节）：
+  自己分段（alive-send-01 / -02，新装默认开、升级的人保持关）：不靠 AstrBot 的「分段回复」，把一段回话切成两三条（split_reply）——
+                    颜文字、括号 / 引号里的、代码块、网址、表格、清单不拆；图单独一条；小黄脸跟着所在那句；@ 跟着它后面那段；
+                    引用只在第一段；少于 25 字 / 只有一句 / 超过合并转发阈值的不切。
+  段尾句号（alive-send-03 / guard-15，trim_period 默认开）：每条发出去之前去掉段尾的单个「。」和句首孤立的冒号（trim_tail）；
+                    「。。。」、1～2 个字的「嗯。」、前面是数字 / 英文 / 网址 / 代码的不动。只改发出去的字，对话记录不改。
+  轻节奏（light_delay）：自己分段、又没开打字节奏时，段与段之间按字数等一小会儿（第一段一般不多等）。
+  合并转发发不出去（alive-send-06，forward_failed）：只认 QQ 明确回了失败的；超时 / 网络错（可能其实发出去了）不算。
+
 这里只放规则；外壳（modules/send_mod.py）负责在 AstrBot 真发每一段之前调用它们。
 """
 
 import random
 import re
 import time
+import unicodedata
 from collections import defaultdict, deque
 
 DEFAULTS = {
@@ -32,11 +42,18 @@ DEFAULTS = {
     "typing_max_sec": 7.0,  # 一条最多「打」几秒
     "typing_brake": False,  # 打字刹车：分段发的时候对方又说话了 → 后面没发的不发了（默认关）
     "brake_flood": 5,  # 群里她打字的时候又来了几句 就不往下发了
-    "quote_mode": "smart",  # 群里引用哪条：smart = AstrBot 开了「引用回复」才管；always = 不管 AstrBot 开没开都由这里定；off = 不管
+    # 群里引用哪条：always = 需要时才引用（活人感自己判断；B10 起新装的默认）；smart = AstrBot 开了「引用回复」才管（老配置存的值不动）；off = 不管
+    "quote_mode": "always",
     "halt": True,  # （v0.4.0）叫停：他撤回了她在回的那句 / 明确说「算了 / 不用了 / 别说了」→ 剩下没发的段不发了
+    "typing_status": True,  # （B9 alive-C3）私聊等它回的时候显示「对方正在输入」（QQ 的 set_input_status；不花 token）
+    "ack_emoji": False,  # （B9 alive-C3）群里 @ 它、等久了给那条贴个表情回应（群里人人看得到：默认关）
+    "self_split": True,  # （B10 alive-send-01）自己分段：一段回话切成两三条发（新装开；升级的人第一次加载写成关，见 main._migrate_split）
+    "split_max": 3,  # （B10）自己分段最多切成几条（不进档位；1 = 不切）
+    "trim_period": True,  # （B10 alive-send-03 / guard-15）段尾的单个「。」、句首孤立的冒号去掉（只改发出去的字）
 }
 
-QUOTE_MODES = ("smart", "always", "off")
+QUOTE_MODES = ("always", "smart", "off")
+QUOTE_FALLBACK = "smart"  # 配置里填了认不出的值：退回 smart（跟以前一样只在 AstrBot 开了「引用回复」时管），不退回新装的默认
 
 READ_CPS = 15.0  # 读对方的话：每秒几个字
 READ_MIN, READ_MAX = 0.6, 2.0
@@ -92,7 +109,7 @@ class Conf:
                 return d
         v = str(v).strip()
         if key == "quote_mode" and v not in QUOTE_MODES:
-            return d
+            return QUOTE_FALLBACK
         return v
 
 
@@ -323,6 +340,15 @@ class Daily:
         "halt_recall",  # 其中因为他撤回了
         "halt_word",  # 其中因为他说了「算了 / 不用了」
         "halt_segs",  # 一共没发几段
+        "typing_shown",  # （B9 alive-C3）私聊里显示过「对方正在输入」的轮数
+        "acked",  # （B9）群里等久了贴过表情的轮数
+        "halt_stop",  # （B10）叫停里因为他用了 /stop 的
+        "split",  # （B10 alive-send-01）自己分段了几轮
+        "split_segs",  # 这几轮一共切成了几条（面板算平均几段）
+        "split_skip",  # 开着自己分段、这一轮没接管（AstrBot 的分段 / TTS / 文转图 / 回复前缀 / 显示思考）
+        "trimmed",  # （B10 alive-send-03）去掉了段尾句号 / 句首冒号的条数
+        "renamed",  # （B10 alive-send-06）合并转发的「AstrBot」换成了她自己的名字
+        "fwd_fallback",  # 合并转发发不出去、拆成普通消息发的次数
     )
 
     def __init__(self, d=None):
@@ -341,3 +367,460 @@ class Daily:
         t = self.today(day)
         t[key] = int(t.get(key, 0)) + n
         return t[key]
+
+
+# ═════════════════════ 自己分段（B10 alive-send-01 / -02）═════════════════════
+SPLIT_MIN_CHARS = 25  # 少于这么多字不切
+SPLIT_PER = 40  # 目标段数 = min(最多几条, 有几句, max(2, 1 + 字数 // 40))：字多才多切几条
+SPLIT_MAX_CAP = 8  # 「最多几条」最多算到 8 条
+SPLIT_TINY = 4  # 不到 4 个字的碎段并到邻段（开头的「哈哈哈」「啊这」这种语气词可以单独一条）
+FWD_FALLBACK_MAX = 5  # 合并转发发不出去：最多拆成几条普通消息
+FACE_MARK = ""  # 切的时候小黄脸的占位（私用区字符，正文里不会有）：跟着它所在的那句
+AT_MARK = ""  # @ 的占位：跟着它后面那段字
+_MARKS = FACE_MARK + AT_MARK
+_ABSORB_MAX = 12  # 切点后面紧跟着的短括号（颜文字、「（笑）」「[doge]」）并进前一段：最多这么长
+_SPAN_MAX = 300  # 成对的括号 / 引号太长（多半是没配上对的）就不当一整块
+# 切点 = 一串标点 / 换行的末尾。哪种地方切得最自然：空行 0 > 换行 1 > 。！？!? 2 > …~ 3 > ；; 4 > ，,（只在要均分时才用）5
+_CUT_PRI = {"。": 2, "！": 2, "？": 2, "!": 2, "?": 2, "…": 3, "~": 3, "～": 3, "；": 4, ";": 4, "，": 5, ",": 5}
+_CUT_CHARS = frozenset(_CUT_PRI) | {"\n"}
+_RUN_WS = frozenset(" \t\r　")
+_PRI_COST = (0.0, 0.05, 0.1, 0.25, 0.4, 1.2)  # 切在哪种地方的代价（跟「长短不匀」的代价一起比）
+_TINY_COST = 5.0  # 切出不到 4 个字的碎段：等于不许
+_OPEN = {"(": "p", "（": "p", "「": "j", "『": "jj", "“": "q", "‘": "s", "【": "b", "《": "t", "[": "k"}
+_CLOSE = {")": "p", "）": "p", "」": "j", "』": "jj", "”": "q", "’": "s", "】": "b", "》": "t", "]": "k"}
+_ABSORB_KINDS = ("p", "k")  # 切点后面紧跟着这两种短括号才并进前一段（颜文字、（笑）、[doge]）；「」『』是下一句的，不并
+_FENCE_S = re.compile(r"```.*?(?:```|\Z)", re.S)
+_INLINE_S = re.compile(r"`[^`\n]+`")
+_THINK_S = re.compile(r"<(think|thinking|reasoning|thought)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.S | re.I)
+_URL_S = re.compile(r"(?:https?|ftp)://[^\s　-〿＀-￯一-鿿<>\"'「」『』“”（）]+", re.I)
+_DQ_S = re.compile(r'"[^"\n]{0,200}"')
+_TABLE_LINE = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
+_LIST_LINE = re.compile(
+    r"^[ \t]*(?:[-*•·]\s+|\d{1,3}[.、)）]\s*|[一二三四五六七八九十]{1,3}[、.．)）]\s*|[（(]\d{1,3}[)）]\s*)\S"
+)
+_INTERJ = re.compile(
+    r"^(?:哈{2,}|嘿{2,}|嘻{2,}|呵{2,}|啊这|啊+|哇+|哇哦|嗯+|哦+|噢+|喔+|诶+|欸+|唉+|哎+|呜+|好家伙|笑死|草|确实|是的|对的?|"
+    r"好的?|行|可以|ok|OK|收到|在的?|来了|稍等)$"
+)
+_EDGE_PUNCT = re.compile(r"[\s。！？!?…~～，,；;、：:]+$")
+_EMO_RANGES = ((0x1F000, 0x1FAFF), (0x2600, 0x27BF), (0xFE00, 0xFE0F), (0x200D, 0x200D))
+_PRUNE_AT = 120  # 切点太多（很长的回复）：先只留句末那几种，再均匀抽掉一些（DP 是 段数 × 切点² 的）
+
+
+def _is_emo(ch):
+    o = ord(ch)
+    return any(a <= o <= b for a, b in _EMO_RANGES) or unicodedata.category(ch) == "So"
+
+
+def _inside(spans, pos):
+    return any(a < pos < b for a, b in spans)
+
+
+def _block_spans(s):
+    """连着 2 行以上的表格（| 开头结尾）/ 清单（- 1. 一、（1））：当一整块，不从中间切"""
+    out, pos, blk = [], 0, None  # blk = [起, 止, 种类, 几行]
+    for line in s.split("\n"):
+        a, b = pos, pos + len(line)
+        pos = b + 1
+        kind = "table" if _TABLE_LINE.match(line) else ("list" if _LIST_LINE.match(line) else "")
+        if kind and blk and blk[2] == kind:
+            blk[1], blk[3] = b, blk[3] + 1
+            continue
+        if blk and blk[3] >= 2:
+            out.append((blk[0], blk[1]))
+        blk = [a, b, kind, 1] if kind else None
+    if blk and blk[3] >= 2:
+        out.append((blk[0], blk[1]))
+    return out
+
+
+def _spans(s):
+    """不能从中间切开的区间 [(起, 止)]：代码块、`行内代码`、<think>、网址、"引号"、表格 / 清单、成对的括号和引号（颜文字多半在括号里）"""
+    out = []
+    for rx in (_FENCE_S, _THINK_S, _INLINE_S, _URL_S, _DQ_S):
+        out += [(m.start(), m.end()) for m in rx.finditer(s)]
+    out += _block_spans(s)
+    stack = []
+    for i, ch in enumerate(s):
+        k = _OPEN.get(ch)
+        if k is not None:
+            stack.append((k, i))
+            continue
+        k = _CLOSE.get(ch)
+        if k is None or not stack:
+            continue
+        j = next((x for x in range(len(stack) - 1, -1, -1) if stack[x][0] == k), None)
+        if j is None:  # 「don’t」里的 ’、「1) 」这种：没有配对的开头，不算
+            continue
+        start = stack[j][1]
+        del stack[j:]
+        if i + 1 - start <= _SPAN_MAX:
+            out.append((start, i + 1))
+    return out
+
+
+def _absorb(s, c, spans):
+    """切点 c 后面紧跟着（中间只隔空格）小黄脸 / emoji / 短的圆括号方括号（颜文字、（笑）、[doge]）→ 并进前一段，切点往后挪"""
+    n = len(s)
+    while c < n:
+        k = c
+        while k < n and s[k] in " \t　":
+            k += 1
+        if k >= n:
+            return n
+        ch = s[k]
+        if ch == FACE_MARK or _is_emo(ch):
+            c = k + 1
+            continue
+        if _OPEN.get(ch) in _ABSORB_KINDS:
+            sp = next(((a, b) for a, b in spans if a == k), None)
+            if sp and sp[1] - sp[0] <= _ABSORB_MAX:
+                c = sp[1]
+                continue
+        break
+    return c
+
+
+def _glued_at(s, c):
+    """切点 c 前面（跳过空白和标点）紧挨着的是 @：@ 跟着它后面那段字，这里不能切"""
+    k = c - 1
+    while k >= 0 and (s[k].isspace() or s[k] in _CUT_CHARS):
+        k -= 1
+    return k >= 0 and s[k] == AT_MARK
+
+
+def _cands(s, spans):
+    """能切的地方 [(位置, 优先级)]：每一串标点 / 换行的末尾（不在不能切开的区间里；后面紧跟的颜文字并进前一段）"""
+    out, n, i = {}, len(s), 0
+    while i < n:
+        if s[i] not in _CUT_CHARS:
+            i += 1
+            continue
+        j = i
+        while j < n and (s[j] in _CUT_CHARS or s[j] in _RUN_WS):
+            j += 1
+        run, i0, i = s[i:j], i, j
+        if _inside(spans, i0):
+            continue
+        core = run.strip(" \t\r　")
+        nl = run.count("\n")
+        # 半角的 , ; ! ? 后面紧跟着字母数字（1,000、a?b、x!y）：不是断句
+        if not nl and run == core and all(ord(ch) < 128 for ch in core) and j < n and ord(s[j]) < 128 and s[j].isalnum():
+            continue
+        pri = 0 if nl >= 2 else (1 if nl else min(_CUT_PRI.get(ch, 9) for ch in core if ch in _CUT_PRI))
+        c = _absorb(s, j, spans)
+        if c >= n or _inside(spans, c) or _glued_at(s, c):
+            continue
+        out[c] = min(pri, out.get(c, 9))
+    return sorted(out.items())
+
+
+def _prune(cands):
+    """切点太多（很长的回复）：先只留句末（空行 / 换行 / 。！？），还多就均匀抽掉一些"""
+    if len(cands) <= _PRUNE_AT:
+        return cands
+    strong = [x for x in cands if x[1] <= 2] or cands
+    if len(strong) <= _PRUNE_AT:
+        return strong
+    step = len(strong) / float(_PRUNE_AT)
+    return [strong[int(k * step)] for k in range(_PRUNE_AT)]
+
+
+def _core_text(piece):
+    return _EDGE_PUNCT.sub("", str(piece or "").strip())
+
+
+def _plan(s, cands, n, prefix):
+    """在 cands 里挑 n-1 个切点：长短尽量匀（离「总字数 / n」越近越好）、切在越自然的地方越好、不切出不到 4 个字的碎段
+    （开头的语气词例外）→ (代价, [切点])；切不出来 → (inf, [])"""
+    pts = [0] + [c for c, _ in cands] + [len(s)]
+    pris = [None] + [p for _, p in cands] + [None]
+    m = len(pts)
+    total = prefix[-1]
+    if m - 1 < n or total <= 0:
+        return float("inf"), []
+    ideal = total / float(n)
+    inf = float("inf")
+    memo = {}
+
+    def piece(a, b):
+        key = (a, b)
+        if key in memo:
+            return memo[key]
+        ln = prefix[pts[b]] - prefix[pts[a]]
+        if ln <= 0:
+            v = inf
+        else:
+            v = ((ln - ideal) / ideal) ** 2
+            if ln < SPLIT_TINY and not (a == 0 and _INTERJ.match(_core_text(s[pts[a]:pts[b]]))):
+                v += _TINY_COST
+        memo[key] = v
+        return v
+
+    dp = [[inf] * m for _ in range(n + 1)]
+    back = [[-1] * m for _ in range(n + 1)]
+    dp[0][0] = 0.0
+    for k in range(1, n + 1):
+        for b in range(k, m):
+            if (k == n) != (b == m - 1):
+                continue
+            best, arg = inf, -1
+            for a in range(k - 1, b):
+                prev = dp[k - 1][a]
+                if prev == inf:
+                    continue
+                v = prev + piece(a, b) + (_PRI_COST[pris[a]] if a > 0 else 0.0)
+                if v < best:
+                    best, arg = v, a
+            dp[k][b], back[k][b] = best, arg
+    cost = dp[n][m - 1]
+    if cost == inf:
+        return inf, []
+    cuts, b = [], m - 1
+    for k in range(n, 0, -1):
+        a = back[k][b]
+        if a > 0:
+            cuts.append(pts[a])
+        b = a
+    return cost, sorted(cuts)
+
+
+def split_text(text, max_n=3, min_chars=SPLIT_MIN_CHARS):
+    """一段字切成几条 → [片段]（原文的连续片段，首尾空白留着；拼起来就是原文）。
+    少于 min_chars 字、只有一句（没有句末 / 换行这种切点，光有逗号不算）、max_n < 2 → [原文]。
+    切点挑法：见 _plan（目标段数 = min(max_n, 有几句, max(2, 1 + 字数 // 40))；切不匀就少切一条）"""
+    s = str(text or "")
+    try:
+        max_n = max(1, min(SPLIT_MAX_CAP, int(max_n)))
+    except (TypeError, ValueError):
+        return [s]
+    if max_n < 2 or not s.strip() or chars(s) < int(min_chars or 0):
+        return [s]
+    spans = _spans(s)
+    cands = _cands(s, spans)
+    sent = sum(1 for _, p in cands if p <= 4)
+    if not sent:
+        return [s]
+    prefix = [0]
+    for ch in s:
+        prefix.append(prefix[-1] + (0 if ch.isspace() else 1))
+    n = min(max_n, sent + 1, max(2, 1 + prefix[-1] // SPLIT_PER))
+    cands = _prune(cands)
+    for k in range(n, 1, -1):
+        cost, cuts = _plan(s, cands, k, prefix)
+        if cuts and cost < _TINY_COST:
+            pts = [0] + cuts + [len(s)]
+            return [s[pts[i]:pts[i + 1]] for i in range(len(pts) - 1)]
+    return [s]
+
+
+def _flatten(run):
+    """一串连着的字 / 小黄脸 / @ → (字，小黄脸和 @ 换成占位, [按顺序的小黄脸 / @])"""
+    buf, objs = [], []
+    for k, v in run:
+        if k == "text":
+            buf.append(str(v or "").replace(FACE_MARK, "").replace(AT_MARK, ""))
+        else:
+            buf.append(FACE_MARK if k == "face" else AT_MARK)
+            objs.append((k, v))
+    return "".join(buf), objs
+
+
+def _unflatten(piece, it):
+    seg, buf = [], []
+    for ch in piece:
+        if ch in _MARKS:
+            if buf:
+                seg.append(("text", "".join(buf)))
+                buf = []
+            obj = next(it, None)
+            if obj is not None:
+                seg.append(obj)
+        else:
+            buf.append(ch)
+    if buf:
+        seg.append(("text", "".join(buf)))
+    return seg
+
+
+def _alloc(sizes, budget):
+    """几串字（中间隔着图）一共能切成 budget 条：每串至少一条，多的给「每条最长」的那串"""
+    a = [1] * len(sizes)
+    left = int(budget) - len(sizes)
+    while left > 0 and sizes:
+        i = max(range(len(sizes)), key=lambda j: sizes[j] / float(a[j]))
+        if sizes[i] / float(a[i] + 1) < SPLIT_TINY:
+            break
+        a[i] += 1
+        left -= 1
+    return a
+
+
+def _has(seg):
+    return any(k != "text" or str(v or "").strip() for k, v in seg)
+
+
+def split_reply(parts, max_n=3, min_chars=SPLIT_MIN_CHARS, forward_at=0):
+    """一条回话的消息链 → 切成几条发（B10 alive-send-01；组件归位是 alive-send-02）。
+    parts：[(种类, 值)]，种类 text（值是字）/ face（QQ 小黄脸）/ image（图、表情包）/ at / reply（引用）/ other（语音、文件、转发…）。
+    → [[(种类, 值), …], …]：每条一份；字是原文的连续片段（首尾空白留着，发的时候再去；按顺序拼回去就是原文）。
+    归位：图单独一条（放在它前面那句之后）；小黄脸跟着它所在的那句；@ 跟着它后面那段（开头的 @ 留在第一段）；引用只放第一段。
+    不切（→ [parts] 原样一条）：有 other 的；字数超过 forward_at（AstrBot 会包成合并转发，交给它）；
+    字少于 min_chars（有图的照样把图单独拿出来）；max_n < 2"""
+    parts = [(str(k), v) for k, v in (parts or ())]
+    one = [parts]
+    if not parts or any(k not in ("text", "face", "image", "at", "reply") for k, _ in parts):
+        return one
+    try:
+        max_n = max(1, min(SPLIT_MAX_CAP, int(max_n)))
+    except (TypeError, ValueError):
+        return one
+    if max_n < 2:
+        return one
+    try:
+        fwd = int(forward_at or 0)
+    except (TypeError, ValueError):
+        fwd = 0
+    if fwd > 0 and sum(len(str(v or "")) for k, v in parts if k == "text") > fwd:
+        return one
+    replies = [p for p in parts if p[0] == "reply"]
+    seq = []
+    for p in parts:
+        if p[0] == "reply":
+            continue
+        if p[0] == "image":
+            seq.append(("image", p))
+        elif seq and seq[-1][0] == "run":
+            seq[-1][1].append(p)
+        else:
+            seq.append(("run", [p]))
+    flats = [_flatten(item) for kind, item in seq if kind == "run"]
+    n_img = len(seq) - len(flats)
+    sizes = [chars(f) for f, _ in flats]
+    alloc = _alloc(sizes, max(len(flats), max_n - n_img))
+    whole = sum(sizes) >= int(min_chars or 0)
+    # （复查 N9）一张图一条、加上字，条数超过 max_n 时：挨着的几张图并成一条（不然 4 张图 + 一句话要发 5 条，比上限还多）
+    pack = n_img + len(flats) > max_n
+    out, ri = [], 0
+    for kind, item in seq:
+        if kind == "image":
+            if pack and out and out[-1] and all(k == "image" for k, _ in out[-1]):
+                out[-1].append(item)
+            else:
+                out.append([item])
+            continue
+        flat, objs = flats[ri]
+        k = alloc[ri]
+        ri += 1
+        pieces = split_text(flat, k, min_chars) if whole and k >= 2 else [flat]
+        it = iter(objs)
+        for pc in pieces:
+            out.append(_unflatten(pc, it))
+    out = [seg for seg in out if _has(seg)]
+    if len(out) < 2:
+        return one
+    if replies:
+        out[0] = replies + out[0]
+    return out
+
+
+# ───── 段尾句号 / 句首冒号（B10 alive-send-03 / guard-15）─────
+_TAIL_DOTS = "。．｡."
+_TAIL_LONE = "，、；："
+_ASCII_KEEP = "/`_-=+*&%$#@^|\\<>:;,.'\""  # 句号前面是这些半角符号（网址、代码、路径）也不动
+_LEAD_COLON = re.compile(r"^\s*([：:])\s*")
+
+
+def trim_head(text):
+    """句首孤立的冒号去掉（「：好的」「：\\n就回了个冒号」→ 去掉冒号）；半角冒号后面是英文 / 符号的（「:)」「:D」颜文字）不动 → 新字"""
+    s = str(text or "")
+    m = _LEAD_COLON.match(s)
+    if not m:
+        return s
+    rest = s[m.end():]
+    if not rest.strip() or (m.group(1) == ":" and ord(rest[0]) < 128):
+        return s
+    return rest
+
+
+def trim_tail(text, head=True):
+    """一条发出去之前：段尾的单个「。」（还有落单的「，、；：」）去掉；head=True 顺带去句首孤立的冒号 → (新字, 改没改)。
+    不动：「。。。」「...」这种连写的；整条只有 1～2 个字的（「嗯。」「好的。」故意冷淡）；前面是数字 / 英文 / 网址 / 代码的
+    （「1.」「v2.」「```」）；没闭合的代码块。去完什么都不剩 → 原样。只给发出去的字用，对话记录照原文"""
+    s = str(text or "")
+    t = trim_head(s) if head else s
+    body = t.rstrip()
+    ws = t[len(body):]
+    if body and body[-1] in _TAIL_DOTS + _TAIL_LONE:
+        last, rest = body[-1], body[:-1]
+        prev = rest.rstrip()[-1:]
+        keep = (
+            not prev
+            or (ord(prev) < 128 and (prev.isalnum() or prev in _ASCII_KEEP))
+            or (last in _TAIL_DOTS and prev in _TAIL_DOTS)
+            or (last in _TAIL_LONE and prev in _TAIL_LONE)
+            or chars(rest) <= 2
+            or body.count("```") % 2 == 1
+        )
+        if not keep:
+            body = rest.rstrip()
+    out = body + ws
+    if out == s or not out.strip():
+        return s, False
+    return out, True
+
+
+# ───── 轻节奏（B10：自己分段、又没开打字节奏时）─────
+LIGHT_CPS = 6.0  # 每秒几个字：比打字节奏快，只是别一下子全甩出去
+LIGHT_MIN, LIGHT_MAX = 0.8, 3.0  # 第二条起每条等这么久
+LIGHT_FIRST_MAX = 1.5  # 第一条最多等这么久，再扣掉模型已经想过的时间（一般就不等了）
+PIC_WAIT = (0.6, 1.2)  # 单独一条的图：按「找图」算，不按字数
+
+
+def light_delay(i, seg, lead=0.0, uniform=random.uniform):
+    """第 i 条（从 0 数）等几秒：按字数（每秒 6 个字，±15%），第二条起 0.8～3 秒；第一条扣掉模型已经想过的时间"""
+    d = chars(seg) / LIGHT_CPS * uniform(0.85, 1.15)
+    if i == 0:
+        return max(0.0, min(LIGHT_FIRST_MAX, d) - float(lead or 0))
+    return min(LIGHT_MAX, max(LIGHT_MIN, d))
+
+
+def pic_delay(i, uniform=random.uniform):
+    """单独一条的图：第一条不等，之后 0.6～1.2 秒（「找图」）"""
+    return 0.0 if i == 0 else uniform(*PIC_WAIT)
+
+
+# ───── 合并转发发不出去（B10 alive-send-06）─────
+def retcode_of(exc):
+    """OneBot 回执里的 retcode（aiocqhttp 的 ActionFailed：.retcode / .result["retcode"]）→ int / None"""
+    rc = None
+    try:
+        rc = getattr(exc, "retcode", None)
+    except Exception:  # noqa: BLE001  ActionFailed.retcode 是 property，result 里没有这一项会抛 KeyError
+        rc = None
+    if rc is None:
+        res = getattr(exc, "result", None)
+        if isinstance(res, dict):
+            rc = res.get("retcode")
+    try:
+        return int(rc) if rc is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def forward_failed(exc):
+    """合并转发这一条是不是「明确没发出去」（只有这样降级成普通消息才不会发两遍）：
+    QQ 回了失败（OneBot 的 ActionFailed、retcode 不是 0；NapCat 常见 1200）→ True；
+    超时、网络错、连接断了（可能其实已经发出去了）→ False；认不出的 → False（照旧抛给 AstrBot，跟以前一样）"""
+    if exc is None or isinstance(exc, (TimeoutError, ConnectionError)):
+        return False
+    name = type(exc).__name__
+    if "Timeout" in name or "Network" in name or "Cancelled" in name:
+        return False
+    rc = retcode_of(exc)
+    if rc is not None:
+        return rc != 0
+    if name == "ActionFailed":
+        return True
+    msg = str(exc)
+    return "forward_msg" in msg and ("fail" in msg.lower() or "失败" in msg)
