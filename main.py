@@ -171,6 +171,7 @@ SESS_TTL = 60  # 「会话开关」那一项：60 秒内不重查
 SESS_MAX = 20  # 最多查最近有消息的几个会话
 SEEN_MAX = 300  # 最近有消息的会话最多记几个（只在内存里）
 CK_DENY = "体检只给群主、群管理员和 AstrBot 管理员看"
+TOKEN_DENY = "省 token 的指令只给 AstrBot 管理员用（看花费：面板「花费」页）"
 STATUS_DENY = "没有权限：/活人感（看状态）只给 AstrBot 管理员；群主、群管理员可以发「/活人感 体检」"
 CMD = "省token"
 CMD_ALIAS = {"省Token", "省TOKEN"}
@@ -2200,6 +2201,17 @@ class FatfishAlive(Star):
             logger.debug(f"{TAG} 别的插件问 ask() 出错（当没拦）：{e!r}"[:200])
             return True, ""
 
+    def _token_denied(self, event):
+        """「/省token」的权限在函数里判（Mario 11-28：AstrBot 的 ADMIN 过滤对没权限的人回「您(ID: 号码)的权限不足」，会把他的号贴进群）。
+        只给 AstrBot 管理员（跟以前一样）→ None = 能用；否则要回的话：没号码的一句（同一个群 30 秒一次；AstrBot 关了「没权限时回一句」就不回）。
+        不回时停掉这条（复查 M1：不然 AstrBot 拿它叫默认模型）"""
+        if fk.is_astrbot_admin(event, self.context):
+            return None
+        rep = self._deny(event, TOKEN_DENY)
+        if not rep:
+            self._cmd_silent(event)
+        return rep
+
     # ───────── 指令 ─────────
     @filter.custom_filter(_NotBare)
     @filter.command_group(CMD, alias=set(CMD_ALIAS))
@@ -2207,16 +2219,24 @@ class FatfishAlive(Star):
         """省 token：看状态、火力全开、省着点、重新算"""
         pass
 
-    @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.custom_filter(_OnlyBare)
     async def cmd_bare(self, event: AstrMessageEvent):
         """光发 /省token：看状态"""
+        d = self._token_denied(event)
+        if d is not None:
+            if d:
+                yield event.plain_result(d)
+            return
         yield event.plain_result(fk.scrub_digits(self.budget.status_text(), "#"))
 
-    @filter.permission_type(filter.PermissionType.ADMIN)
     @budget_cmd.command("状态")
     async def cmd_status(self, event: AstrMessageEvent):
         """看花了多少、回复意愿、火力全开"""
+        d = self._token_denied(event)
+        if d is not None:
+            if d:
+                yield event.plain_result(d)
+            return
         yield event.plain_result(fk.scrub_digits(self.budget.status_text(), "#"))
 
     def _by(self, event):
@@ -2228,22 +2248,34 @@ class FatfishAlive(Star):
         except Exception:  # noqa: BLE001
             return "管理员"
 
-    @filter.permission_type(filter.PermissionType.ADMIN)
     @budget_cmd.command("火力全开")
     async def cmd_full(self, event: AstrMessageEvent, how: str = "", unit: str = ""):
         """暂时不省：/省token 火力全开 [小时数|一直]（默认 3 小时）"""
+        d = self._token_denied(event)
+        if d is not None:
+            if d:
+                yield event.plain_result(d)
+            return
         yield event.plain_result(self.budget.cmd_full(how, unit, self._by(event)))
 
-    @filter.permission_type(filter.PermissionType.ADMIN)
     @budget_cmd.command("省着点")
     async def cmd_save(self, event: AstrMessageEvent):
         """关掉火力全开"""
+        d = self._token_denied(event)
+        if d is not None:
+            if d:
+                yield event.plain_result(d)
+            return
         yield event.plain_result(self.budget.cmd_save(self._by(event)))
 
-    @filter.permission_type(filter.PermissionType.ADMIN)
     @budget_cmd.command("重新算")
     async def cmd_reset(self, event: AstrMessageEvent):
         """花费从现在重新算（过了统计窗口自动失效）"""
+        d = self._token_denied(event)
+        if d is not None:
+            if d:
+                yield event.plain_result(d)
+            return
         yield event.plain_result(self.budget.cmd_reset(self._by(event)))
 
     @filter.command("活人感")
