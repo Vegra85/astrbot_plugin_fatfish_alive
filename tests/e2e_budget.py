@@ -19,7 +19,7 @@
 第二轮（重启：AstrBot 被结束时不调 terminate）：花费、火力全开（面板开的「一直」）、今天的数都还在；火力全开时 @ 照常回；
   重启前手改坏一条存档：读进来时扔掉，掷骰子、面板都不出错
 用法：python tests/e2e_astrbot.py [插件目录 默认上一层] [--keep]
-  需要装了 astrbot（测过 4.29.3）的 Python；另外要 aiohttp、pyjwt、websockets（装 astrbot 时都会带上）
+  需要装了 astrbot 的 Python（测过 4.29.4、4.30.0b2；先找跟这个 Python 同一个 bin 目录里的 astrbot 命令，没有再找 PATH）；另外要 aiohttp、pyjwt、websockets（装 astrbot 时都会带上）
   只在临时文件夹里跑：模型是假的、QQ 端是假的，不连外网
 """
 
@@ -39,6 +39,9 @@ from aiohttp import web
 import jwt
 import websockets
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import privacy_guard as pg  # noqa: E402  tests/ 里的小工具：隐私守护 + 按测试号算编号
+
 PLUGIN_SRC = Path(
     sys.argv[1]
     if len(sys.argv) > 1 and not sys.argv[1].startswith("--")
@@ -46,10 +49,24 @@ PLUGIN_SRC = Path(
 ).resolve()
 KEEP = "--keep" in sys.argv
 PNAME = PLUGIN_SRC.name
-ASTRBOT = shutil.which("astrbot") or str(Path(sys.executable).parent / "astrbot")
+BIN = Path(sys.executable).parent
+# 统一做法五.2：先找 python 旁边的 astrbot（同一个 venv），没有再找 PATH（以前反过来：PATH 里是别的版本时会混用）
+ASTRBOT = str(BIN / "astrbot") if (BIN / "astrbot").exists() else (shutil.which("astrbot") or "astrbot")
+SLOW = float(os.environ.get("E2E_SLOW") or 1)  # 机器忙（CI、好几个一起跑）时等待乘它
+try:  # 只读版本号，不 import astrbot.core（统一做法五.1）
+    from importlib.metadata import version as _pkg_version
+
+    AB_VER = _pkg_version("AstrBot")
+except Exception:  # noqa: BLE001
+    AB_VER = ""
+V430 = AB_VER.startswith("4.30")
 SELF, HUMAN, HUMAN2, ADMIN = 99999, 30001, 30002, 30009
 G1, G2 = 7001, 7002
 RES = []
+# 隐私守护要搜的：这套用过的号码、群友名字（机器人自己的昵称「大肥鱼」、ADMIN 的昵称「管理员」是普通词，不搜）
+GUARD_NUMS = (SELF, HUMAN, HUMAN2, ADMIN, G1, G2)
+GUARD_NAMES = ("老王", "小李")
+CMD_SAID = []  # 指令（/ 开头）的回复：隐私守护也要搜
 PRICE = {"miss": 0.15, "hit": 0.003, "out": 0.60}
 
 
@@ -74,7 +91,7 @@ def free_port():
 
 LLM_PORT, WS_PORT, DASH_PORT = free_port(), free_port(), free_port()
 ROOT = Path(tempfile.mkdtemp(prefix="astrbot-e2e-budget-"))
-SECRET = "e2e-secret-0123456789abcdef0123456789"
+SECRET = "e2e-secret-" + "abcdef" * 6  # 不写 6 位以上的连续数字（统一做法五.2）
 chat_calls = []
 
 # ───────────── 测试用的小插件：写 fatfish_kind + 一个工具 ─────────────
@@ -468,7 +485,7 @@ async def main():
     setup_root()
     # 曲线调得很陡：花一点点钱意愿就到 0；私聊、接话的次方 0（永远回）；找它 / 插话 / 冒泡的次方 1000（意愿不到 100% 就几乎回不了）
     set_plugin(
-        half_usd=0.000001,
+        half_usd=1e-6,
         shape=1.0,
         floor=0.0,
         power_private=0.0,
@@ -521,10 +538,10 @@ async def main():
     hdr = {"Authorization": f"Bearer {token}"}
     api = f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/extensions/{PNAME}"
 
-    async def state(s):
+    async def state(s, full=False):
         for _ in range(60):
             try:
-                async with s.get(f"{api}/state", headers=hdr) as r:
+                async with s.get(f"{api}/state" + ("?full=1" if full else ""), headers=hdr) as r:
                     if r.status == 200:
                         return (
                             ((await r.json(content_type=None)) or {}).get("data") or {}
@@ -541,9 +558,13 @@ async def main():
         await qq.say(gid, uid, text, at_bot=at_bot)
         to = ("g", gid) if gid else ("p", uid)
         if wait:
-            got = await qq.wait_reply(to, t0, timeout=20)
+            got = await qq.wait_reply(to, t0, timeout=20 * SLOW)
             if got:
                 await asyncio.sleep(0.3)
+            if text.startswith("/"):
+                # （11-28）/省token 不再挂 AstrBot 的 ADMIN 过滤（它回「您(ID: 号码)的权限不足」）：权限在插件里判，
+                # 回的话都是本插件的，一律进隐私守护
+                CMD_SAID.extend(x[1] for x in got)
             return bool(got), len(chat_calls) - nc, (got[-1][1] if got else "")
         mark = f"「{' '.join(text.split())[:20]}」→ 这次不回"
         for _ in range(60):
@@ -597,9 +618,11 @@ async def main():
         ok, n, said = await turn(G1, HUMAN, "在吗在吗", at_bot=True, wait=False)
         check(not ok and n == 0, "再 @：这次不调模型、不回话", (ok, n, said))
         text = log_text()
+        M = pg.masker(ROOT, PLUGIN_SRC)
+        # （改测试：B1 起日志只写编号和名字首字，不写原群号 / 全名；比这次的盐算出来的编号，不读原号）
         check(
-            "[省token] 群 7001 老王「在吗在吗」→ 这次不回" in text and "掷出" in text,
-            "日志里写了为什么没回",
+            f"[省token] {M.gid(G1)} 老*（{M.uid(HUMAN)}）「在吗在吗」→ 这次不回" in text and "掷出" in text,
+            "日志里写了为什么没回（群、人只写编号，名字只留第一个字）",
             [x for x in text.splitlines() if "省token" in x][-3:],
         )
         check(
@@ -608,11 +631,14 @@ async def main():
             "没报错（AstrBot 没往外发错误）",
         )
         st = await state(s)
+        stf = await state(s, full=True)
+        # （改测试：B1 起面板默认只给名字首字 + 编号；原名只在 full=1（「显示完整号码」）时给 raw_name）
         check(
             (st.get("today") or {}).get("skip", {}).get("direct") == 1
-            and any(x.get("who") == "老王" for x in st.get("skips") or []),
-            "面板：今天跳过 1 次（找它）、记着老王被跳过",
-            (st.get("today"), st.get("skips")),
+            and any(x.get("who") == "老*" and x.get("uid") == M.uid(HUMAN) for x in st.get("skips") or [])
+            and any(x.get("raw_name") == "老王" for x in stf.get("skips") or []),
+            "面板：今天跳过 1 次（找它）、记着老王被跳过（默认只给「老*」和编号，full=1 才给原名）",
+            (st.get("today"), st.get("skips"), stf.get("skips")),
         )
         ok, n, said = await turn(G1, HUMAN, "思考测试 有人吗", at_bot=True, wait=False)
         check(
@@ -660,21 +686,21 @@ async def main():
         print("\n[E 管理员指令]")
         ok, n, said = await turn(G1, HUMAN, "/省token 火力全开")
         check(
-            n == 0 and (not ok or "权限" in said),
-            "非管理员：用不了（AstrBot 回没权限）",
+            n == 0 and ok and "只给 AstrBot 管理员" in said and str(HUMAN) not in said and "权限不足" not in said,
+            "非管理员：用不了，插件自己回一句没权限（不带他的号码，不是 AstrBot 那句「您(ID: …)的权限不足」）",
             said,
         )
         ok, n, said = await turn(G1, HUMAN, "/省token")
         check(
-            n == 0 and (not ok or "权限" in said),
-            "非管理员光发 /省token：也用不了",
+            n == 0 and (not ok or "只给 AstrBot 管理员" in said) and str(HUMAN) not in said,
+            "非管理员光发 /省token：也用不了（30 秒内没权限那句限频：不回，也不叫模型）",
             said,
         )
         for sub in ("状态", "省着点", "重新算"):
             ok, n, said = await turn(G1, HUMAN, f"/省token {sub}")
             check(
-                n == 0 and (not ok or "权限" in said),
-                f"非管理员 /省token {sub}：也用不了",
+                n == 0 and (not ok or "只给 AstrBot 管理员" in said) and str(HUMAN) not in said,
+                f"非管理员 /省token {sub}：也用不了，不叫模型",
                 said,
             )
         st = await state(s)
@@ -782,12 +808,31 @@ async def main():
             "调工具：模型被调了两次（中间跑了工具）",
             (ok, n, said),
         )
-        check(
-            d == {"miss": 200, "hit": 1200, "out": 50}
-            and after.get("calls", 0) - before.get("calls", 0) == 1,
-            "两次调用都记上了（前一次从 AstrBot 的累计里补）：没命中 100+100、命中 300+900、输出 20+30",
-            d,
-        )
+        if not V430:
+            check(
+                d == {"miss": 200, "hit": 1200, "out": 50}
+                and after.get("calls", 0) - before.get("calls", 0) == 1,
+                "两次调用都记上了（前一次从 AstrBot 的累计里补）：没命中 100+100、命中 300+900、输出 20+30",
+                d,
+            )
+        else:
+            # （改测试：4.30 已知限制。4.30 把 AgentRunner 整个重写了，拿不到一轮工具循环前几次的用量；
+            # 按复核只记最后一次、只计数，体检「一轮调工具的前几次用量」那一行写明「拿不到」、今天碰上几轮）
+            async with s.post(f"{api}/action", headers=hdr, json={"op": "checkup"}) as r:
+                await r.read()
+            async with s.get(f"{api}/doctor", headers=hdr) as r:
+                doc = ((await r.json(content_type=None)) or {}).get("data") or {}
+            cap = next((x for x in doc.get("items") or [] if x.get("id") == "cap.tool_usage"), {})
+            check(
+                d == {"miss": 100, "hit": 900, "out": 30}
+                and after.get("calls", 0) - before.get("calls", 0) == 1
+                and cap.get("status") == "warn"
+                and "拿不到" in cap.get("title", "")
+                and "今天 0 轮" not in cap.get("title", ""),
+                "（4.30）一轮两次调用：记上了最后一次（没命中 100、命中 900、输出 30）；"
+                "体检写明「一轮调工具的前几次用量：拿不到」、今天碰上了",
+                (d, cap),
+            )
 
         before = after
         ok, n, said = await turn(0, HUMAN, "/e2e记账")
@@ -1055,6 +1100,16 @@ async def main():
         )
         ok, n, _ = await turn(G2, HUMAN2, "重启了吗", at_bot=True)
         check(ok and n == 1, "火力全开（一直）：重启以后 @ 照常回", (ok, n))
+        # ═════════ 隐私守护（统一做法一.2：日志、面板、指令回复里不出现测试用的号码和群友名字）═════════
+        src = {"本插件的日志": pg.plugin_log(log_text(), PNAME), "指令回复": "\n".join(CMD_SAID)}
+        src.update(await pg.panel_texts(s, api, hdr))
+        bad = pg.leaks(src, GUARD_NUMS, GUARD_NAMES)
+        check(
+            not bad and CMD_SAID,
+            f"隐私守护：本插件的日志、面板（state / doctor / spend / export，不带 full=1）、{len(CMD_SAID)} 条指令回复里"
+            "没有测试用的号码和群友名字",
+            bad[:8],
+        )
         await s.close()
         text = log_text()
         check(

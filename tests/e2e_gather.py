@@ -28,7 +28,7 @@ request_llm（fatfish_kind=chat）、带「拦住」的它停掉。
 （v0.5.0）第一轮一开始先把省 token「火力全开」一直开着：I / I2 里别的插件标了接话 / 插话，省 token 会掷骰子，
   偶尔掷没了就「没回」、那一项没过 —— 跟攒一攒无关，现在不受掷骰子影响
 用法：python tests/e2e_astrbot.py [插件目录 默认上一层] [--keep]
-  需要装了 astrbot（测过 4.29.3）的 Python，astrbot 命令在 PATH 里；另外要 aiohttp、pyjwt、websockets、Pillow（装 astrbot 时都会带上）
+  需要装了 astrbot 的 Python（测过 4.29.4、4.30.0b2；先找跟这个 Python 同一个 bin 目录里的 astrbot 命令，没有再找 PATH）；另外要 aiohttp、pyjwt、websockets、Pillow（装 astrbot 时都会带上）
   只在临时文件夹里跑：模型是假的、QQ 端是假的，不连外网。大约 2～3 分钟（AstrBot 起两次）。
 """
 
@@ -51,6 +51,9 @@ import jwt
 import websockets
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import privacy_guard as pg  # noqa: E402  tests/ 里的小工具：隐私守护 + 按测试号算编号
+
 PLUGIN_SRC = Path(
     sys.argv[1]
     if len(sys.argv) > 1 and not sys.argv[1].startswith("--")
@@ -62,6 +65,20 @@ SELF, HUMAN, HUMAN2, HUMAN3, HUMAN4, HUMAN5 = 99999, 30001, 30002, 30003, 30004,
 HUMAN6, HUMAN7 = 30006, 30007  # （v0.4.0）撤回那几项用
 G1, G2, G3, G4, G5 = 7001, 7002, 7003, 7004, 7005
 RES = []
+# 隐私守护要搜的：这套用过的号码、群友名字（机器人自己的昵称「大肥鱼」不搜）
+GUARD_NUMS = (SELF, HUMAN, HUMAN2, HUMAN3, HUMAN4, HUMAN5, HUMAN6, HUMAN7, G1, G2, G3, G4, G5)
+GUARD_NAMES = ("老王", "小李", "阿珍", "阿强", "小美")
+BIN = Path(sys.executable).parent
+# 统一做法五.2：先找 python 旁边的 astrbot（同一个 venv），没有再找 PATH（以前只认 PATH：混用两个版本时会跑错）
+ASTRBOT = str(BIN / "astrbot") if (BIN / "astrbot").exists() else (shutil.which("astrbot") or "astrbot")
+E2E_SLOW = float(os.environ.get("E2E_SLOW") or 1)  # 机器忙（CI、好几个一起跑）时等待乘它（下面的 SLOW 是「哪张图下载慢」，别混）
+try:  # 只读版本号，不 import astrbot.core（统一做法五.1）
+    from importlib.metadata import version as _pkg_version
+
+    AB_VER = _pkg_version("AstrBot")
+except Exception:  # noqa: BLE001
+    AB_VER = ""
+V430 = AB_VER.startswith("4.30")
 
 
 def check(cond, msg, why=""):
@@ -86,7 +103,7 @@ def free_port():
 LLM_PORT, WS_PORT, DASH_PORT = free_port(), free_port(), free_port()
 ROOT = Path(tempfile.mkdtemp(prefix="astrbot-e2e-gather-"))
 IMG = ROOT / "img"
-SECRET = "e2e-secret-0123456789abcdef0123456789"
+SECRET = "e2e-secret-" + "abcdef" * 6  # 不写 6 位以上的连续数字（统一做法五.2）
 chat_calls = []
 COLORS = {
     "red": (230, 20, 20),
@@ -428,7 +445,7 @@ class FakeQQ:
 def setup_root():
     env = dict(os.environ, ASTRBOT_ROOT=str(ROOT))
     subprocess.run(
-        ["astrbot", "init", "-y"], cwd=ROOT, env=env, check=True, capture_output=True
+        [ASTRBOT, "init", "-y"], cwd=ROOT, env=env, check=True, capture_output=True
     )
     shutil.copytree(
         PLUGIN_SRC,
@@ -474,11 +491,18 @@ def setup_root():
         "timeout": 30,
     }
     cfg["provider"] = [
-        {"id": "fake", **base, "model": "fake-model", "modalities": ["text", "image"]}
+        {"id": "fake", **base, "model": "fake-model", "modalities": ["text", "image"]},
+        # 便宜的判断模型（同一个假接口）：「尾巴含糊」问它
+        {"id": "fake-judge", **base, "model": "fake-judge", "modalities": ["text"]},
     ]
     cfg.setdefault("provider_settings", {})["default_provider_id"] = "fake"
     cfg["provider_settings"]["default_image_caption_provider_id"] = ""
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    # （改测试：B3 起「尾巴含糊」不再默认拿对话模型问 —— 没选判断模型就固定多等，花钱的设置要用户自己选。
+    # M 段测的是「问模型」那一路：给攒一攒选上上面那个便宜的判断模型。直接写配置文件，不经 set_plugin（那个会顺手关掉别的模块）
+    pc = ROOT / "data" / "config" / f"{PNAME}_config.json"
+    pc.parent.mkdir(parents=True, exist_ok=True)
+    pc.write_text(json.dumps({"gather": {"tail_provider_id": "fake-judge"}}, ensure_ascii=False), encoding="utf-8")
 
 
 def set_plugin(group="gather", **kw):
@@ -508,7 +532,7 @@ def calls_with(*markers, since=0.0):
 
 
 async def wait_calls(markers, n=1, since=0.0, timeout=25.0):
-    end = time.time() + timeout
+    end = time.time() + timeout * E2E_SLOW  # 统一做法五.2：机器忙时等待乘 E2E_SLOW（等到了马上返回，不多耗时间）
     while time.time() < end:
         got = calls_with(*markers, since=since)
         if len(got) >= n:
@@ -518,7 +542,7 @@ async def wait_calls(markers, n=1, since=0.0, timeout=25.0):
 
 
 async def wait_reply(qq, to, since, n=1, timeout=25.0):
-    end = time.time() + timeout
+    end = time.time() + timeout * E2E_SLOW
     while time.time() < end:
         got = qq.replies(to, since)
         if len(got) >= n:
@@ -533,7 +557,7 @@ def user_texts(call):
 
 async def start(env, log):
     proc = subprocess.Popen(
-        ["astrbot", "run"], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT
+        [ASTRBOT, "run"], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT
     )
     qq = FakeQQ()
     await qq.connect()
@@ -850,10 +874,13 @@ async def test_group_after(qq):
         f"模型只被叫了 1 次（{len(allc)} 次）",
         [c["last"][:200] for c in allc],
     )
+    # （改测试：4.30 给模型的文字换了写法 —— @ 写成「@大肥鱼」放在前面、图不再留「[图片]」占位，图照样在请求里。
+    # 4.29 照旧比原来的整串；4.30 比「两句按顺序在同一次里 + 模型看得到图」）
+    last = got[0]["last"] if got else ""
+    merged = ("帮我看看这个\n[图片]\n怎么样" in last) if not V430 else (
+        "帮我看看这个" in last and "怎么样" in last and last.index("帮我看看这个") < last.index("怎么样"))
     check(
-        got
-        and "帮我看看这个\n[图片]\n怎么样" in got[0]["last"]
-        and got[0]["imgs"] == ["green"],
+        got and merged and got[0]["imgs"] == ["green"],
         "后来补的图和话都并进去了，模型看得到图",
         got and (got[0]["last"][:200], got[0]["imgs"]),
     )
@@ -937,14 +964,28 @@ async def test_while_thinking(qq):
         if c["t"] >= t0
         and any(k in c["last"] for k in ("慢慢想", "还有", "第二个问题"))
     ]
-    check(
-        first
-        and len(allc) == 2
-        and "还有" not in allc[0]["last"]
-        and "还有\n第二个问题是什么呢" in allc[1]["last"],
-        "模型一共叫了 2 次：先回第一句；想的时候发的两条并成第二次",
-        [c["last"][:120] for c in allc],
-    )
+    if not V430:
+        check(
+            first
+            and len(allc) == 2
+            and "还有" not in allc[0]["last"]
+            and "还有\n第二个问题是什么呢" in allc[1]["last"],
+            "模型一共叫了 2 次：先回第一句；想的时候发的两条并成第二次",
+            [c["last"][:120] for c in allc],
+        )
+    else:
+        # （改测试：4.30 运行中追加 —— 模型还在想时同一个会话里来的话，AstrBot 自己并进正在跑的那一轮、打断重想，
+        # 截在攒一攒之前（统一做法一.5）。这里只断言不变量：三句都到了模型那里、每句只当一次「这一轮他说的」（不丢话、不重复），
+        # 下面「回了 2 次」照旧（不回两遍））
+        def _turn_text(c):
+            return c["last"].split("<system_reminder>", 1)[0]
+
+        seen = {k: sum(1 for c in allc if k in _turn_text(c)) for k in ("慢慢想", "还有", "第二个问题")}
+        check(
+            first and all(v == 1 for v in seen.values()),
+            "（4.30）想的时候又发的两条：一句没丢、每句只进一次（追加输入由 AstrBot 并进正在想的那一轮）",
+            (seen, [c["last"][:120] for c in allc]),
+        )
     check(
         got and got[0]["t"] - t1 < 6.0,
         f"第二次没拖太久（从「还有」到叫模型 {(got[0]['t'] - t1) if got else 99:.1f} 秒）",
@@ -966,8 +1007,11 @@ async def test_group_before(qq):
     await qq.say(HUMAN4, "这是啥？", gid=G2, at_bot=True)
     got = await wait_calls(["这是啥？"], since=t0)
     await wait_reply(qq, ("g", G2), t0)
+    # （改测试：4.30 的文字里不留「[图片]」占位，@ 写成「@大肥鱼」；看图在不在请求里）
     check(
-        got and "[图片]\n这是啥？" in got[0]["last"] and got[0]["imgs"] == ["blue"],
+        got
+        and ("[图片]\n这是啥？" in got[0]["last"] if not V430 else "这是啥？" in got[0]["last"])
+        and got[0]["imgs"] == ["blue"],
         "先发的图并进来了（模型看得到图）",
         got and (got[0]["last"][:200], got[0]["imgs"]),
     )
@@ -1210,17 +1254,24 @@ async def test_panel():
             str(d)[:500],
         )
         rc = st.get("recent") or []
+        M = pg.masker(ROOT, PLUGIN_SRC)
+        async with s.get(f"{api}/state?full=1", headers=hdr) as r:
+            rcf = ((((await r.json(content_type=None)) or {}).get("data") or {}).get("gather") or {}).get("recent") or []
+        # （改测试：B1 起面板默认只给名字首字 + 编号，群写「群#xxxx」；原名原号只在 full=1 时给 raw_*）
         check(
             any(
                 x.get("n") == 3
                 and x.get("where") == "私聊"
-                and x.get("who") == "老王"
+                and x.get("who") == "老*"
+                and x.get("uid") == M.uid(HUMAN)
                 and 1.5 <= (x.get("waited") or 0) <= 6
                 for x in rc
             )
-            and any(x.get("where") == f"群 {G2}" and x.get("pics") == 1 for x in rc),
-            "最近几次合并：谁、在哪、几条、等了几秒、几张图",
-            rc[:4],
+            and any(x.get("where") == M.gid(G2) and x.get("pics") == 1 for x in rc)
+            and any(x.get("raw_name") == "老王" for x in rcf)
+            and any(str(x.get("raw_gid")) == str(G2) for x in rcf),
+            "最近几次合并：谁、在哪、几条、等了几秒、几张图（默认只给编号和名字首字，full=1 才给原名原号）",
+            (rc[:4], rcf[:2]),
         )
         async with s.get(f"{api}/state") as r:
             check(r.status in (401, 403), f"没登录读不到（{r.status}）")
@@ -1400,12 +1451,24 @@ async def main():
                 headers={"Authorization": f"Bearer {token}"},
             ) as r:
                 d = await r.json(content_type=None)
-        t2 = (((d or {}).get("data") or {}).get("gather") or {}).get("today") or {}
-        check(
-            t2.get("merges", 0) >= (today.get("merges") or 0) + 1,
-            f"今天的数重启以后接着算（{today.get('merges')} → {t2.get('merges')}）",
-            t2,
-        )
+            t2 = (((d or {}).get("data") or {}).get("gather") or {}).get("today") or {}
+            check(
+                t2.get("merges", 0) >= (today.get("merges") or 0) + 1,
+                f"今天的数重启以后接着算（{today.get('merges')} → {t2.get('merges')}）",
+                t2,
+            )
+            # ═════════ 隐私守护（统一做法一.2：日志、面板里不出现测试用的号码和群友名字）═════════
+            src ={"本插件的日志": pg.plugin_log(log_text(), PNAME)}
+            src.update(await pg.panel_texts(
+                s, f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/extensions/{PNAME}",
+                {"Authorization": f"Bearer {token}"},
+            ))
+            bad = pg.leaks(src, GUARD_NUMS, GUARD_NAMES)
+            check(
+                not bad,
+                "隐私守护：本插件的日志、面板（state / doctor / spend / export，不带 full=1）里没有测试用的号码和群友名字",
+                bad[:8],
+            )
         text = log_text()
         check(
             "Traceback" not in text,

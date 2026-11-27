@@ -43,6 +43,9 @@ from aiohttp import web
 import jwt
 import websockets
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import privacy_guard as pg  # noqa: E402  tests/ 里的小工具：隐私守护 + 按测试号算编号
+
 PLUGIN_SRC = Path(
     sys.argv[1]
     if len(sys.argv) > 1 and not sys.argv[1].startswith("--")
@@ -63,11 +66,23 @@ SIBLINGS = [
 SELF, A, B, C, AI, ADMIN = 99999, 30001, 30002, 30003, 50005, 30009
 G1, G2, G3, G4 = 7001, 7002, 7003, 7004
 RES = []
+# 隐私守护要搜的：这套用过的号码、群友名字（机器人自己的昵称「大头鲢」不搜；旧存档里的两个名字也搜）
+GUARD_NUMS = (SELF, A, B, C, AI, ADMIN, 30004, 30005, G1, G2, G3, G4) + tuple(range(7005, 7011)) + (7020, 7021, 7030)
+GUARD_NAMES = ("老王", "小李", "阿珍", "隔壁的机器人", "旧用户甲", "旧用户乙")
+CMD_SAID = []  # 指令（/ 开头）的回复：隐私守护也要搜
 VER = re.search(
     r'^VERSION = "([^"]+)"', (PLUGIN_SRC / "main.py").read_text(encoding="utf-8"), re.M
 ).group(1)  # 版本号从 main.py 读（升版本不用改这个测试）
 BIN = Path(sys.executable).parent
 ASTRBOT = str(BIN / "astrbot") if (BIN / "astrbot").exists() else "astrbot"
+SLOW = float(os.environ.get("E2E_SLOW") or 1)  # 统一做法五.2：机器忙（CI、好几个一起跑）时等待乘它
+try:  # 只读版本号，不 import astrbot.core（统一做法五.1）
+    from importlib.metadata import version as _pkg_version
+
+    AB_VER = _pkg_version("AstrBot")
+except Exception:  # noqa: BLE001
+    AB_VER = ""
+V430 = AB_VER.startswith("4.30")
 
 
 def check(cond, msg, why=""):
@@ -92,7 +107,7 @@ def free_port():
 LLM_PORT, WS_PORT, DASH_PORT = free_port(), free_port(), free_port()
 ROOT = Path(tempfile.mkdtemp(prefix="astrbot-e2e-alive-"))
 KIND_LOG = ROOT / "kinds.jsonl"
-SECRET = "e2e-secret-0123456789abcdef0123456789"
+SECRET = "e2e-secret-" + "abcdef" * 6  # 不写 6 位以上的连续数字（统一做法五.2）
 chat_calls, judge_calls, line_calls, rescue_calls = [], [], [], []
 JUDGE = {"answer": "不是", "delay": 0.0}
 PERSONA = "You are a helpful and friendly assistant."  # AstrBot 自带的默认人格
@@ -538,6 +553,9 @@ BASE = {
         "online_min": 60.0,
         "online_max": 60.0,
         "max_minutes": 120.0,
+        # （改测试：B8 加了「5 分钟总闸」（默认 5 句、被 @ 回的也算）。这套在 G1 等几个群里几分钟内回了十几句，
+        # 不关它 §5b、§7 就会被总闸拦下 —— 总闸本身在 tests/e2e_more.py 单独测）
+        "burst_max": 0,
     },
     "budget": {},
     "guard": {},
@@ -709,8 +727,10 @@ async def turn(qq, gid, uid, text="", expect=True, quiet=3.5, **kw):
     """说一句 → 等机器人回（expect=False 时等 quiet 秒确认没回）→ (回了的话[], 这一轮的回话请求[], 这一轮记下的 kind[])"""
     nc, nk, t0 = len(chat_calls), len(kinds()), time.time()
     await qq.say(gid, uid, text, **kw)
-    got = await qq.wait_sent(gid, t0, timeout=15 if expect else quiet)
+    got = await qq.wait_sent(gid, t0, timeout=15 * SLOW if expect else quiet)
     await asyncio.sleep(0.8 if got else 0.3)
+    if text.startswith("/"):
+        CMD_SAID.extend(x[1] for x in qq.sent if x[0] == gid and x[2] >= t0)
     return (
         [x[1] for x in qq.sent if x[0] == gid and x[2] >= t0],
         chat_calls[nc:],
@@ -750,6 +770,27 @@ async def set_config(s, hdr, **groups):
 
 def llm_total():
     return len(chat_calls) + len(judge_calls) + len(line_calls) + len(rescue_calls)
+
+
+async def wait_log(marker, before, timeout):
+    """等日志里 marker 出现的次数超过 before（或者超时）→ 现在的次数"""
+    end = time.time() + timeout
+    while time.time() < end:
+        n = log_text().count(marker)
+        if n > before:
+            return n
+        await asyncio.sleep(0.3)
+    return log_text().count(marker)
+
+
+async def caps_now(s, hdr):
+    """（4.30 已知限制）先让体检重查一遍，再读：体检里能力那几行（id → 一条）+ 面板 compat.today 的计数"""
+    await api_post(s, hdr, {"op": "checkup"})
+    _, doc = await api_get(s, hdr, "doctor")
+    _, st = await api_get(s, hdr)
+    items = {x.get("id"): x for x in (doc or {}).get("items") or []}
+    today = ((st.get("alive") or {}).get("compat") or {}).get("today") or {}
+    return items, today
 
 
 async def start(env, log):
@@ -826,17 +867,22 @@ async def main():
                 f"一起装的 {n} 也加载了",
             )
         sc_lines = [x for x in text.splitlines() if "[活人感] [自检]" in x]
+        # （改测试：B7 alive-ux-01 起 AstrBot 默认开着的「只 @ 机器人是否触发等待」算一项冲突 —— 「默认 0 项冲突」不再是事实，
+        # 跟 test_selfcheck §1 同一处改动。这套用的就是 AstrBot 的默认配置，所以正好 1 项冲突、就是它）
         check(
-            any("查了 AstrBot 的" in x and "0 项冲突" in x for x in sc_lines)
+            any("查了 AstrBot 的" in x and "1 项冲突" in x for x in sc_lines)
+            and any("冲突：「只 @ 机器人是否触发等待」开着" in x and "改：" in x for x in sc_lines)
             and any("群聊上下文一次带太多条" in x and "改：" in x for x in sc_lines)
             and not any("主动回复" in x for x in sc_lines),
-            "（v0.5.0）加载时自检写进了日志：主动回复关着 → 没有冲突；这套开着群聊上下文、一次带 1000 条 → 一条建议（一条一行、写了怎么改）",
+            "（v0.5.0）加载时自检写进了日志：主动回复关着 → 不报；AstrBot 默认开着「只 @ 也等」→ 一项冲突；"
+            "这套开着群聊上下文、一次带 1000 条 → 一条建议（一条一行、写了怎么改）",
             sc_lines,
         )
 
         # ═════════ 1 第一次装：旧存档、旧配置自己接上 ═════════
         print("\n[1 第一次装上：旧三个插件的存档和配置自己接上]")
         code, st = await api_get(s, hdr)
+        code_f, stf = await api_get(s, hdr, "state?full=1")
         al = st.get("alive") or {}
         check(
             code == 200
@@ -846,11 +892,13 @@ async def main():
             "面板：迁移了三块旧存档",
             al.get("migrated"),
         )
+        # （改测试：B1 起面板默认只给名字首字，原名只在 full=1（「显示完整号码」）时给 raw_name）
         check(
             (st["gather"]["today"].get("merges") or 0) >= 5
-            and any(x.get("who") == "旧用户甲" for x in st["gather"]["recent"]),
-            "攒一攒：今天的数和最近合并接着旧的",
-            st["gather"]["today"],
+            and any(x.get("who") == "旧*" for x in st["gather"]["recent"])
+            and any(x.get("raw_name") == "旧用户甲" for x in (stf.get("gather") or {}).get("recent") or []),
+            "攒一攒：今天的数和最近合并接着旧的（面板只给「旧*」，full=1 才有原名）",
+            (st["gather"]["today"], st["gather"]["recent"][:2]),
         )
         check(
             (st["rhythm"]["today"].get("follow") or 0) >= 7,
@@ -858,9 +906,10 @@ async def main():
             st["rhythm"]["today"],
         )
         check(
-            any(x.get("who") == "旧用户乙" for x in st["budget"]["recent"]),
-            "省 token：最近的决定接着旧的",
-            st["budget"]["recent"][:2],
+            any(x.get("who") == "旧*" for x in st["budget"]["recent"])
+            and any(x.get("raw_name") == "旧用户乙" for x in (stf.get("budget") or {}).get("recent") or []),
+            "省 token：最近的决定接着旧的（面板只给「旧*」，full=1 才有原名）",
+            (st["budget"]["recent"][:2], (stf.get("budget") or {}).get("recent", [])[:2]),
         )
         cfg = json.loads(
             (ROOT / "data" / "config" / f"{PNAME}_config.json").read_text(
@@ -1039,6 +1088,10 @@ async def main():
 
         # ═════════ 3 兜底 ═════════
         print("\n[3 兜底：报错不外发 / 空回补救 / 只有 <think> / 漏 <think> / 客服腔]")
+        # （改测试：B3 加了「同一个会话补调冷却」（rescue_cooldown_sec 默认 60 秒）。这一段在 G4 里几秒内连着补调三次，
+        # 第二、三次照设计会被冷却挡掉 —— 这一段测的是补调本身，先把冷却设成 0（插件配置只在 set_config 时写进去）
+        BASE["guard"] = {"rescue_cooldown_sec": 0}
+        await set_config(s, hdr)
         nb = len(rescue_calls)
         said, chats, ks = await turn(qq, G4, A, "EMPTY 在吗", at_bot=True)
         check(
@@ -1082,14 +1135,33 @@ async def main():
         )
         said, chats, ks = await turn(qq, G4, A, "那现在呢", at_bot=True)
         hist = json.dumps(chats[0]["messages"] if chats else [], ensure_ascii=False)
-        check(
-            chats and "你好呀 这是正文" in hist and "what is he asking" not in hist,
-            "对话记录里也没有草稿（下一轮的请求里有正文、没有那几行英文）",
-            hist[-600:],
-        )
-        said, chats, ks = await turn(
-            qq, G4, A, "BOOM 在吗", at_bot=True, expect=False, quiet=6.0
-        )
+        if not V430:
+            check(
+                chats and "你好呀 这是正文" in hist and "what is he asking" not in hist,
+                "对话记录里也没有草稿（下一轮的请求里有正文、没有那几行英文）",
+                hist[-600:],
+            )
+        else:
+            # （改测试：4.30 已知限制。4.30 在 on_llm_request 前后就把这一轮记进对话记录，_ACTIVE_AGENT_RUNNERS 也没了，
+            # 本插件改不了记录（按复核不整段写回）；整条草稿补到的那句是直接发的。断言体检能力行写明了、今天碰上了）
+            items, today = await caps_now(s, hdr)
+            ch, cr = items.get("cap.history") or {}, items.get("cap.rescue_send") or {}
+            check(
+                chats
+                and "改不了" in ch.get("title", "")
+                and "直接发" in cr.get("title", "")
+                and int(today.get("rescue_direct", 0)) >= 1,
+                "（4.30）对话记录这个版本改不了：体检写明「改对话记录：改不了」「补到的那句：直接发（今天 N 次）」",
+                (ch.get("title"), cr.get("title"), today),
+            )
+        # （改测试：AstrBot 对接口 500 会退避重试 5 次（1+2+4+8 秒，两版都是），报错那句十几秒后才到发送前那一步。
+        # 原来只等 6 秒，机器一忙就等不到、这一条白过，报错还会晚到下一段。改成等到兜底拦下的那条日志（最多 30 秒 × E2E_SLOW））
+        nlog = log_text().count("框架报错没发出去")
+        t_boom = time.time()
+        await qq.say(G4, A, "BOOM 在吗", at_bot=True)
+        await wait_log("框架报错没发出去", nlog, 30 * SLOW)
+        await asyncio.sleep(1.0)
+        said = [x[1] for x in qq.sent if x[0] == G4 and x[2] >= t_boom]
         bad = [
             x
             for x in said
@@ -1106,7 +1178,7 @@ async def main():
         PB = -A
         t0 = time.time()
         await qq.say_private(A, "BOOM 私聊在吗")
-        await qq.wait_sent(PB, t0, timeout=15)
+        await qq.wait_sent(PB, t0, timeout=30 * SLOW)  # 同上：AstrBot 先重试十几秒
         await asyncio.sleep(1.0)
         said_p = [x[1] for x in qq.sent if x[0] == PB and x[2] >= t0]
         check(
@@ -1117,8 +1189,10 @@ async def main():
             said_p,
         )
         t1 = time.time()
+        nlog = log_text().count("框架报错没发出去")
         await qq.say_private(A, "BOOM 私聊再问一次")
-        await qq.wait_sent(PB, t1, timeout=6)
+        await wait_log("框架报错没发出去", nlog, 30 * SLOW)  # 等这一轮的报错真到了、被拦下了，再看有没有提示
+        await qq.wait_sent(PB, t1, timeout=2)
         said_p2 = [x[1] for x in qq.sent if x[0] == PB and x[2] >= t1]
         check(not said_p2, "30 分钟里同一个人又回不上：不再提示", said_p2)
         nc = len(chat_calls)
@@ -1145,13 +1219,16 @@ async def main():
             d,
         )
         said, chats, ks = await turn(qq, G4, A, "TONE 再来", at_bot=True)
+        # （改测试：统一做法一.1（E1）—— 给模型的注入只写事实，不写语气 / 口吻指令。B5 起去 AI 腔不再往请求里塞「别用客服腔」，
+        # 只在发出去之前按句删。老断言要求请求里有客服腔提示，正好跟规矩反着）
         check(
             len(said) == 1
             and "希望" not in said[0]
             and "好的，我来说" in said[0]
             and chats
-            and "客服腔" in chats[0]["last"],
-            "打开以后：回话前提醒别用客服腔、发出去的话去掉了结尾那句",
+            and "客服腔" not in chats[0]["last"]
+            and "客服腔" not in chats[0]["system"],
+            "打开以后：请求里不塞「别用客服腔」的提示（E1）、发出去的话去掉了结尾那句",
             (said, chats and chats[0]["last"][-200:]),
         )
         code, st = await api_get(s, hdr)
@@ -1485,12 +1562,13 @@ async def main():
         t0 = time.time()
         await qq.say_private(A, "SEGS 私聊一下")
         got = await qq.wait_n(P, t0, 3)
+        # （改测试：B10 起「段尾句号 / 句首孤立冒号去掉」（send.trim_period）默认开：每段末尾的「。」去掉，「！」留着）
         check(
             len(got) == 3
             and [x[1] for x in got]
-            == ["第一句话说完了。", "第二句稍微长一点点。", "第三句也来了！"]
+            == ["第一句话说完了", "第二句稍微长一点点", "第三句也来了！"]
             and all(qq.reply_of(x[3]) is None for x in got),
-            "私聊：AstrBot 分了三段发，都没挂引用（AstrBot 自己会引用私聊那条）",
+            "私聊：AstrBot 分了三段发（段尾句号去掉了），都没挂引用（AstrBot 自己会引用私聊那条）",
             [(x[1], qq.reply_of(x[3])) for x in got],
         )
         check(
@@ -1523,16 +1601,29 @@ async def main():
         got = await qq.wait_n(G6, t0, 2, timeout=25)
         r1 = [x for x in got if "小李你说的" in x[1]]
         r2 = [x for x in got if x[1].startswith("收到第")]
-        check(
-            r1 and qq.reply_of(r1[0][3]) == str(m_b),
-            "两个人都在等：回老王那一轮说的是「小李你说的…」→ 引用小李那条（AstrBot 自己会引用老王那条）",
-            [(x[1], qq.reply_of(x[3]), m_a, m_b) for x in got],
-        )
-        check(
-            r2 and qq.reply_of(r2[0][3]) == str(m_b),
-            "接着回小李：她中间说过话了 → 引用小李那条",
-            [(x[1], qq.reply_of(x[3])) for x in got],
-        )
+        if not V430:
+            check(
+                r1 and qq.reply_of(r1[0][3]) == str(m_b),
+                "两个人都在等：回老王那一轮说的是「小李你说的…」→ 引用小李那条（AstrBot 自己会引用老王那条）",
+                [(x[1], qq.reply_of(x[3]), m_a, m_b) for x in got],
+            )
+            check(
+                r2 and qq.reply_of(r2[0][3]) == str(m_b),
+                "接着回小李：她中间说过话了 → 引用小李那条",
+                [(x[1], qq.reply_of(x[3])) for x in got],
+            )
+        else:
+            # （改测试：4.30 运行中追加 —— 小李那句到的时候老王那一轮已经开了（还在攒一攒那几秒里），AstrBot 把它并进正在跑的那一轮，
+            # 两句回话几乎同一时刻（几十毫秒内）发，谁先发是赛跑：老王那句先发 → 换成引用小李那条；小李那句先发 → 小李已经回过了，
+            # 老王那句照 AstrBot 引用老王。4.29 同一个会话一轮一轮排着回，上面两条照旧。4.30 只断言不变量：两个人都回到了、
+            # 各回一次，回小李的那句引用小李，回老王的那句引用的是这两个人里的一条）
+            check(
+                len(r1) == 1 and len(r2) == 1
+                and qq.reply_of(r2[0][3]) == str(m_b)
+                and qq.reply_of(r1[0][3]) in (str(m_a), str(m_b)),
+                "（4.30）两个人都在等（小李那句被 AstrBot 并进老王那一轮）：两个人都回到了、各一次，引用挂的都是这两个人的话",
+                [(x[1], qq.reply_of(x[3]), m_a, m_b) for x in got],
+            )
         # 攒了几条：@ 她那条 + 她自己挑着接的那条（群聊节奏：在线、挑着接概率 1、接话关掉）→ 引用 @ 她那条，不是最后一条
         await set_config(
             s,
@@ -1545,7 +1636,9 @@ async def main():
         nc, t0 = len(chat_calls), time.time()
         m_q = await qq.say(G7, A, "问个正事呀", at_bot=True)
         await asyncio.sleep(0.4)
-        await qq.say(G7, C, "吃了吗", at=B)
+        # （改测试：B7 起「别人刚 @ 了他」的人接着说算在回那个人、不挑着接。下面要小李说一句没点名的闲聊让她挑着接，
+        # 以前这句 @ 的正是小李；改成 @ 一个不说话的人）
+        await qq.say(G7, C, "吃了吗", at=30004)
         await asyncio.sleep(0.4)
         m_last = await qq.say(G7, A, "随便说说哈")
         got = await qq.wait_n(G7, t0, 1, timeout=20)
@@ -1631,11 +1724,21 @@ async def main():
             "第一段发出去以后他又说了一句正经的：后面四段不发了，接着回他新说的",
             sent,
         )
-        check(
-            nxt and "刹一开头" in hist and "刹二" not in hist,
-            "对话记录里只有发出去的那段（下一轮她知道自己没说完）",
-            hist[-300:],
-        )
+        if not V430:
+            check(
+                nxt and "刹一开头" in hist and "刹二" not in hist,
+                "对话记录里只有发出去的那段（下一轮她知道自己没说完）",
+                hist[-300:],
+            )
+        else:
+            # （改测试：4.30 已知限制，同第 3 段：刹车照样停（上面那条），记录改不了 → 体检「改对话记录：改不了（今天 N 次）」）
+            items, today = await caps_now(s, hdr)
+            ch = items.get("cap.history") or {}
+            check(
+                nxt and "改不了" in ch.get("title", "") and int(today.get("hist_fix_fail", 0)) >= 1,
+                "（4.30）刹车以后对话记录改不了：体检写明「改不了」、记录没改成的次数记上了",
+                (ch.get("title"), today),
+            )
         check("[刹车]" in log_text(), "日志里有 [刹车]")
         await asyncio.sleep(2.0)
         t0 = time.time()
@@ -1693,10 +1796,14 @@ async def main():
         code, st = await api_get(s, hdr)
         sd = st.get("send") or {}
         td = sd.get("today") or {}
+        # （改测试：B9 起攒一攒把后来补的话并进 @ 她的那一轮（不是最后那条），AstrBot 自己引用的就已经是 @ 她那条，
+        # 记成「引用对了（kept）」不再是「换引用（moved）」；用户看到的结果见上面 6a 那条。换引用现在只有「两个人都在等」那一次）
+        # （4.30 上「两个人都在等」那一次谁先发是赛跑，可能一次都没换：4.30 只看 换 + 没换 的总数）
         check(
             td.get("braked", 0) >= 4
             and td.get("quote_dropped", 0) >= 2
-            and td.get("quote_moved", 0) >= 2
+            and (V430 or td.get("quote_moved", 0) >= 1)
+            and td.get("quote_moved", 0) + td.get("quote_kept", 0) >= 2
             and len(sd.get("recent") or []) >= 4
             and (st["alive"]["modules"].get("send") or {}).get("on"),
             "面板：发消息模块开着；今天刹车 / 去掉引用 / 换引用的数、最近几次刹车",
@@ -1771,11 +1878,21 @@ async def main():
         hist = "\n".join(text_of(m) for m in nxt[0]["messages"][:-1]) if nxt else ""
         rc = [i for i, c in enumerate(chat_calls) if "还没说就撤回" in c["last"]]
         tag = f"刹一开头第{rc[0] + 1}句" if rc else "（模型没被叫到）"
-        check(
-            nxt and rc and "还没说就撤回" not in hist and tag not in hist,
-            f"这一轮（他撤回的那句 + 没发的回话「{tag}…」）都没进对话记录",
-            hist[-400:],
-        )
+        if not V430:
+            check(
+                nxt and rc and "还没说就撤回" not in hist and tag not in hist,
+                f"这一轮（他撤回的那句 + 没发的回话「{tag}…」）都没进对话记录",
+                hist[-400:],
+            )
+        else:
+            # （改测试：4.30 已知限制，同上：一段都没发（上面那条），记录改不了 → 体检写明、次数记上）
+            items, today = await caps_now(s, hdr)
+            ch = items.get("cap.history") or {}
+            check(
+                nxt and rc and "改不了" in ch.get("title", "") and int(today.get("hist_fix_fail", 0)) >= 2,
+                "（4.30）还没发就撤回的那一轮：一段没发；对话记录改不了 —— 体检写明、记录没改成的次数又加了",
+                (ch.get("title"), today),
+            )
         await set_config(
             s, hdr, compat=COMPAT, send={"typing_human": True, "halt": False}
         )
@@ -1984,8 +2101,10 @@ async def main():
         s = aiohttp.ClientSession()
         tail = log_text()[log_text().find("第四轮") :]
         sc_lines = [x for x in tail.splitlines() if "[活人感] [自检]" in x]
+        # （改测试：B7 起 AstrBot 默认开着的「只 @ 也等」算冲突；B10 起新装默认「自己分段」，第 6 段又打开了 AstrBot 的分段回复，
+        # 两边都开算冲突（设计如此）。所以现在是 3 项：主动回复 + 只 @ 也等 + 两边都分段）
         check(
-            any("1 项冲突" in x for x in sc_lines)
+            any("3 项冲突" in x for x in sc_lines)
             and any(
                 "冲突：AstrBot 自带的「主动回复」开着" in x
                 and "回复概率 0.1" in x
@@ -1999,9 +2118,10 @@ async def main():
         scr = (st.get("alive") or {}).get("selfcheck") or {}
         check(
             code == 200
-            and scr.get("conflicts") == 1
-            and any(f.get("id") == "active_reply" and f.get("level") == "冲突" for f in scr.get("findings") or []),
-            "面板「自检」：有这一项（冲突），也带着建议",
+            and scr.get("conflicts") == 3
+            and {f.get("id") for f in scr.get("findings") or [] if f.get("level") == "冲突"}
+            == {"active_reply", "empty_wait", "seg_both"},
+            "面板「自检」：主动回复这一项（冲突）在，另外两项是只 @ 也等、两边都分段；也带着建议",
             scr,
         )
         said, chats, _ = await turn(qq, G1, ADMIN, "/活人感 自检")
@@ -2024,6 +2144,16 @@ async def main():
         )
         tail = log_text()[log_text().find("第四轮") :]
         check(not mine_tb(tail), "第四轮 AstrBot 日志里没有本插件的报错堆栈", mine_tb(tail)[:3])
+        # ═════════ 隐私守护（统一做法一.2：日志、面板、指令回复里不出现测试用的号码和群友名字）═════════
+        src = {"本插件的日志": pg.plugin_log(log_text(), PNAME), "指令回复": "\n".join(CMD_SAID)}
+        src.update(await pg.panel_texts(s, f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/extensions/{PNAME}", hdr))
+        bad = pg.leaks(src, GUARD_NUMS, GUARD_NAMES)
+        check(
+            not bad and CMD_SAID,
+            f"隐私守护：本插件的日志（四轮）、面板（state / doctor / spend / export，不带 full=1）、{len(CMD_SAID)} 条指令回复里"
+            "没有测试用的号码和群友名字",
+            bad[:8],
+        )
     finally:
         if s is not None:
             await s.close()

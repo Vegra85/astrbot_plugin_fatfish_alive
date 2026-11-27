@@ -241,8 +241,8 @@ check(
     {k: round(v, 3) for k, v in pr.items()},
 )
 check(b.power("什么鬼") == 1.0, "不认识的场合按 1 次方算")
-d1 = b.decide("private", "c", "1", now=TUE_OFF, roll=0.999999)
-check(d1["ok"], "私聊默认每条都回（掷出 0.999999 也回）", d1)
+d1 = b.decide("private", "c", "1", now=TUE_OFF, roll=1 - 1e-6)
+check(d1["ok"], "私聊默认每条都回（掷出 1 - 1e-6 也回）", d1)
 
 print("\n[5 管理员不限 / 没开]")
 b = Budget()
@@ -453,7 +453,7 @@ check(
     len(b.ledger) <= 24 * 60 + 2,
     f"一分钟一格：调用再多也不会无限涨（{len(b.ledger)} 格）",
 )
-bw = Budget({"window_hours": 100000})
+bw = Budget({"window_hours": 10**5})
 for i in range(0, 30 * 86400, 1800):
     bw.record(10, 10, 10, TUE_OFF - 30 * 86400 + i)
 check(

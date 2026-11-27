@@ -93,7 +93,7 @@ def free_port():
 
 LLM_PORT, WS_PORT, DASH_PORT = free_port(), free_port(), free_port()
 ROOT = Path(tempfile.mkdtemp(prefix="astrbot-e2e-ext-"))
-SECRET = "e2e-secret-0123456789abcdef0123456789"
+SECRET = "e2e-secret-" + "abcdef" * 6  # 不写 6 位以上的连续数字（统一做法五.2）
 chat_calls = []
 
 

@@ -6,6 +6,7 @@
 
 import asyncio
 import json
+import re
 import sys
 import tempfile
 import time
@@ -93,12 +94,25 @@ check(
     "新增的几项都在配置里（稍等 / 收尾句 / 话题词）",
 )
 meta = (d / "metadata.yaml").read_text(encoding="utf-8")
+# （v0.6.0 统一做法六.5）版本号不再写死：读 metadata.yaml 的 version，下面跟 main.py VERSION、CHANGELOG 第一节对
+_mv = re.search(r"(?m)^version:\s*v(\d+\.\d+\.\d+)\s*$", meta)
+META_VER = _mv.group(1) if _mv else ""
 check(
-    "astrbot_plugin_fatfish_alive" in meta
+    "name: astrbot_plugin_fatfish_alive" in meta
     and "license: MIT" in meta
-    and "version: v0.5.3" in meta,
-    "metadata.yaml：名字 / 许可证 / 版本（v0.5.3）",
+    and bool(META_VER),
+    f"metadata.yaml：名字 / 许可证 / 版本写成 vX.Y.Z（v{META_VER}）",
 )
+check(
+    re.search(r"(?m)^category:\s*ai_context\s*$", meta)
+    and "views:" not in meta and "pages:" not in meta
+    and re.search(r"(?m)^short_desc:\s*(.+)$", meta)
+    and len(re.search(r"(?m)^short_desc:\s*(.+)$", meta).group(1).strip()) <= 30
+    and "细节和配置见 README" not in meta,
+    "metadata.yaml：category 是分类 ID（ai_context）、不声明 views / pages、short_desc ≤ 30 字、desc 不写「细节和配置见 README」",
+)
+_tags = [ln.strip()[2:].strip() for ln in meta.split("tags:", 1)[-1].splitlines() if ln.strip().startswith("- ")]
+check(3 <= len(_tags) <= 6 and _tags[:1] == ["鱼力max"], "metadata.yaml：tags 3～6 个、第一个是「鱼力max」", _tags)
 
 # ═══════════════ 2 分组配置的读法 ═══════════════
 print("\n[2 分组配置的读法]")
@@ -1033,18 +1047,56 @@ check(
     "面板总览里有「发消息」（打字节奏 / 刹车 / 引用，v0.2.0）",
 )
 check("tests/ export-ignore" in (d / ".gitattributes").read_text(encoding="utf-8"), "v0.5.1：市场下载包不带测试（.gitattributes export-ignore）")
+_ga = (d / ".gitattributes").read_text(encoding="utf-8")
+check(all(x in _ga for x in ("tests/ export-ignore", ".github/ export-ignore", "docs/ export-ignore")),
+      "v0.6.0：市场下载包也不带 CI 和 README 截图（.github/、docs/ export-ignore）")
 main_src = (d / "main.py").read_text(encoding="utf-8")
 CHG = (d / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## ")
+_old = ["v0.5.3（2026-11-16）", "v0.5.2（2026-11-09）", "v0.5.1（2026-11-09）", "v0.5.0（2026-11-08）", "v0.4.3（2026-11-08）",
+        "v0.4.2（2026-11-08）"]
+_heads = [c.split("\n", 1)[0] for c in CHG[1:]]
 check(
-    'VERSION = "0.5.3"' in main_src
-    and CHG[1].startswith("v0.5.3（2026-11-16）")
-    and CHG[2].startswith("v0.5.2（2026-11-09）")
-    and CHG[3].startswith("v0.5.1（2026-11-09）")
-    and CHG[4].startswith("v0.5.0（2026-11-08）")
-    and CHG[5].startswith("v0.4.3（2026-11-08）")
-    and CHG[6].startswith("v0.4.2（2026-11-08）"),
-    "版本号 0.5.3：main.py / CHANGELOG 顶上一节（v0.5.2、v0.5.1、v0.5.0、v0.4.3、v0.4.2 那几节还在）",
+    bool(META_VER)
+    and f'VERSION = "{META_VER}"' in main_src
+    and bool(re.match(rf"v{re.escape(META_VER)}（\d{{4}}-\d{{2}}-\d{{2}}）$", _heads[0] if _heads else ""))
+    and all(h in _heads for h in _old),
+    f"版本号三处一致：metadata.yaml / main.py VERSION / CHANGELOG 第一节都是 {META_VER}（v0.5.3～v0.4.2 那几节还在）",
+    _heads[:3],
 )
+# （v0.6.0 统一做法四.1 / 六.3）i18n：四个语言文件；面板标题两套键（4.29.4 插件卡片读 pages.，4.30 先读 views.）
+_i18n = d / ".astrbot-plugin" / "i18n"
+_bad = []
+for _loc in ("zh-CN", "en-US", "ja-JP", "ru-RU"):
+    try:
+        _j = json.loads((_i18n / f"{_loc}.json").read_text(encoding="utf-8"))
+        if not all(((_j.get(p) or {}).get("panel") or {}).get("title") for p in ("views", "pages")):
+            _bad.append(f"{_loc}：缺面板标题")
+    except Exception as e:  # noqa: BLE001
+        _bad.append(f"{_loc}：{e!r}"[:80])
+check(not _bad, "i18n：zh-CN / en-US / ja-JP / ru-RU 都在、合法 JSON，views.panel / pages.panel 的标题都写了", _bad)
+try:
+    _en = json.loads((_i18n / "en-US.json").read_text(encoding="utf-8"))
+    _miss = []
+
+    def _walk(o, sch, path):
+        for k, v in (o or {}).items():
+            if k in ("description", "hint", "labels", "subtitles"):
+                continue
+            if k not in sch:
+                _miss.append(path + k)
+            elif isinstance(v, dict) and sch[k].get("type") == "object":
+                _walk(v, sch[k].get("items") or {}, path + k + ".")
+
+    _walk(_en.get("config"), SCHEMA, "")
+    _lab = (((_en.get("config") or {}).get("alive") or {}).get("preset") or {}).get("labels") or []
+    check(not _miss and _en.get("metadata", {}).get("display_name") == "FatFish · Alive"
+          and len(_lab) == len(SCHEMA["alive"]["items"]["preset"]["options"]),
+          "en-US：config 里翻的键在 _conf_schema.json 里都有；档位的 labels 跟 options 一样多；英文名 FatFish · Alive", (_miss, _lab))
+except Exception as e:  # noqa: BLE001
+    check(False, "en-US 读得出来", repr(e))
+_ci, _tpl = d / ".github" / "workflows" / "test.yml", d.parent / "_fishkit" / "ci_test.yml"
+check(_ci.is_file() and (not _tpl.is_file() or _ci.read_bytes() == _tpl.read_bytes()),
+      "CI：.github/workflows/test.yml 在，跟 _fishkit/ci_test.yml 一字不差（插件单独的仓库里没有 _fishkit 时只看在不在）")
 check(
     'self.yield_reason("budget"' in main_src   # v0.4.2 起带 private= 参数
     and "self.gather.on_notice(event, raw)" in main_src

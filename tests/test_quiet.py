@@ -122,7 +122,9 @@ check(
 )
 qh, qa = sch.get("quiet_hours", {}).get("hint", ""), sch.get("quiet_at_too", {}).get("hint", "")
 rd = (d / "README.md").read_text(encoding="utf-8")
-rq = re.split(r"## (?:[^\w\s]+ )?免打扰时段", rd, maxsplit=1)[-1].split("\n## ", 1)[0]  # 标题前可以有 emoji（11-09 README 风格）
+# （v0.6.0 统一做法六.5）README 换成鱼力max 模板以后「免打扰时段」是「它具体做什么」下面的三级标题：取到下一个二 / 三级标题为止
+_qs = re.split(r"\n#{2,3} (?:[^\w\s]+ )?免打扰时段", rd, maxsplit=1)
+rq = re.split(r"\n#{2,3} ", _qs[1], maxsplit=1)[0] if len(_qs) > 1 else ""
 check(
     all("唤醒词叫它的照回" in x and "只叫它名字、没 @ 的不算" in x for x in (qh, rq))
     and "唤醒词叫它也不回" in qa

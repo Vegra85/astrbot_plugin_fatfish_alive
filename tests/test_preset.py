@@ -242,7 +242,7 @@ c2 = cfg("default")
 check(up and up(c2) == [] and c2["alive"]["preset"] == "default", "都是默认值（新装 / 没改过）：档位保持「默认」", c2["alive"])
 c3 = cfg("quiet", rhythm={"reply_prob": 0.5})
 check(up and up(c3) == [] and c3["alive"]["preset"] == "quiet", "已经自己选了档位的：不动", c3["alive"])
-c4 = cfg("default", budget={"half_usd": "0.45", "floor": 0.1000000000001})
+c4 = cfg("default", budget={"half_usd": "0.45", "floor": (10**12 + 1) / 10**13})
 check(up and up(c4) == [] and c4["alive"]["preset"] == "default", "数是一样的（字符串的 0.45、浮点误差）：不算改过", c4)
 c5 = {"rhythm": {"reply_prob": 0.9}}
 check(up and up(c5) == [] and "alive" not in c5, "没有档位这一项的（老配置还没被 AstrBot 补全）：不动，本来就按细项", c5)
@@ -306,9 +306,14 @@ if doctor is not None:
     )
     # README 那一节：照抄同一张表；提到的键都真的存在、同一行里写着中文名
     rd = (d / "README.md").read_text(encoding="utf-8")
-    m = re.search(r"\n## (?:[^\w\s]+ )?哪里不对 → 改哪项.*?(?=\n## )", rd, re.S)  # 标题前可以有 emoji（11-09 README 风格）
+    # （v0.6.0 统一做法六.1 / 六.5）README 换成鱼力max 模板：这张表在第一屏的「常见问题」一节（以前叫「哪里不对 → 改哪项」）
+    m = re.search(r"\n## (?:[^\w\s]+ )?(?:常见问题|哪里不对 → 改哪项).*?(?=\n## )", rd, re.S)
     sec = m.group(0) if m else ""
-    check(bool(sec), "README 有「哪里不对 → 改哪项」一节")
+    check(bool(sec), "README 有「常见问题」一节（就是「哪里不对 → 改哪项」那张表）")
+    check(sec.startswith("\n## 常见问题") and 0 < rd.find("\n## 常见问题") < rd.find("\n## 它具体做什么"),
+          "「常见问题」在第一屏：标题、一句话、效果对比、3 步上手之后，「它具体做什么」之前")
+    check(sec.count("\n| ") - 1 == len(F) and sec.split("\n| ", 2)[1].startswith("症状") and "\n| 装了没反应 |" in sec,
+          f"README 那张表就是这 {len(F)} 行（第一行固定「装了没反应」）", sec[:200])
     check(all(e["symptom"] in sec for e in F), "README 里每条症状都在", [e["symptom"] for e in F if e["symptom"] not in sec])
     keys = re.findall(r"`([a-z]+)\.([a-z_]+)`", sec)
     nokey = [f"{g}.{k}" for g, k in keys if k not in (SCHEMA.get(g) or {}).get("items", {})]

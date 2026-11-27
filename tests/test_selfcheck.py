@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """启动自检（v0.5.0）的单元测试（不用装 AstrBot 也能跑；装了的话顺便对一遍键名）：python tests/test_selfcheck.py [插件目录 默认上一层]
-  1 AstrBot 默认配置：没有冲突（只有两条建议：@全体成员、群聊上下文没开）；键名都是 AstrBot 4.29 默认配置里真有的
-  2 认出几种冲突：主动回复、流式输出、隔离对话、空的唤醒词、额外唤醒前缀；建议：上下文太多 / 没开、@ 发送人、引用、分段回复
-  3 活人感那块关着的不报；几份配置文件分开报；配置坏了不崩；只读（一个字不改）
+  1 下面 BASE 这份（照 AstrBot 默认配置抄的、没写「只 @ 机器人是否触发等待」）：没有冲突，只有两条建议（@全体成员、群聊上下文没开）；
+    键名都是 AstrBot 4.29 默认配置里真有的；拿 AstrBot 真的默认配置查：（B7 alive-ux-01 要求的预期变化）多一条冲突
+    「只 @ 机器人是否触发等待」（AstrBot 默认开着，「默认 0 项冲突」不再是事实）
+  2 认出几种冲突：主动回复、流式输出、隔离对话、空的唤醒词、额外唤醒前缀、（B7）只 @ 一下就按群等；建议：上下文太多 / 没开、@ 发送人、引用、分段回复
+  3 活人感那块关着的不报（B7：群聊节奏 / 攒一攒都关着、或者都在让路，empty_wait 不报）；几份配置文件分开报；配置坏了不崩；只读（一个字不改）
   4 日志一条一行、说怎么改；/活人感 自检 的回话；main.py / 面板接上了
 旧代码（v0.4.3）没有自检：core/selfcheck.py 都没有 —— 会没过。"""
 
@@ -117,10 +119,18 @@ if DEFAULT_CONFIG is not None:
     missing = [k for k in SC.KEYS if SC._get(DEFAULT_CONFIG, k, "∅") == "∅"]
     check(not missing, f"自检读的 {len(SC.KEYS)} 个 AstrBot 键在它的默认配置里都真有（不是猜的）", missing)
     real = SC.check(DEFAULT_CONFIG, MODS)
+    # （B7 alive-ux-01 第 4 步要求的预期变化）AstrBot 的「只 @ 机器人是否触发等待」两版默认都开：真的默认配置多一条冲突，其余跟上面一样
     check(
-        sorted(f["id"] for f in real) == ["at_all", "icl_off"],
-        "拿 AstrBot 真的默认配置查：跟上面一样（没有冲突）",
-        [f["id"] for f in real],
+        sorted(f["id"] for f in real) == ["at_all", "empty_wait", "icl_off"]
+        and [f["id"] for f in real if f["level"] == "冲突"] == ["empty_wait"],
+        "拿 AstrBot 真的默认配置查：多一条冲突「只 @ 机器人是否触发等待」（AstrBot 默认开着），两条建议跟上面一样",
+        [(f["id"], f["level"]) for f in real],
+    )
+    check(
+        DEFAULT_CONFIG.get("platform_settings", {}).get("empty_mention_waiting") is True
+        and DEFAULT_CONFIG.get("platform_settings", {}).get("empty_mention_waiting_need_reply") is True,
+        "（B7）装好的 AstrBot 默认配置里 platform_settings.empty_mention_waiting / _need_reply 两个键都在、都是开",
+        DEFAULT_CONFIG.get("platform_settings", {}),
     )
 
 # ═══════════════ 2 认出几种冲突 ═══════════════
@@ -156,6 +166,31 @@ check("provider_wake" not in ids(conf(provider_settings__wake_prefix="/")),
       "额外唤醒前缀填的就是唤醒词「/」：AstrBot 自己会去掉重复的，等于没填 —— 不报（照 agent_request.py）")
 check("provider_wake" in ids(conf(provider_settings__wake_prefix="/chat")),
       "填「/chat」：去掉重复的「/」还剩「chat」—— 报")
+EW = dict(platform_settings__empty_mention_waiting=True, platform_settings__empty_mention_waiting_need_reply=True)
+ew = [x for x in SC.check(conf(**EW), MODS) if x["id"] == "empty_wait"]
+check(
+    ew and ew[0]["level"] == "冲突" and ew[0]["now"].startswith("开（AstrBot 默认就开）")
+    and "按群等、不是按人" in ew[0]["why"] and "想聊什么" in ew[0]["why"]
+    and ew[0]["where"] == "AstrBot 配置 → 平台与消息 → 基本 →「只 @ 机器人是否触发等待」"
+    and ew[0]["fix"].startswith("关掉。关掉后光 @ 不带字它不回，@ 它时带上话") and "群聊节奏照样当成在找它" in ew[0]["fix"],
+    "（B7）「只 @ 机器人是否触发等待」开着 → 冲突：按群等 60 秒、别人的下一句也当成 @ 它；位置在「平台与消息 → 基本」；改法如实写关掉后光 @ 不回",
+    ew,
+)
+ew2 = [x for x in SC.check(conf(platform_settings__empty_mention_waiting=True, platform_settings__empty_mention_waiting_need_reply=False),
+                           MODS) if x["id"] == "empty_wait"]
+check(ew2 and "不回、只是等" in ew2[0]["now"] and "想聊什么" not in ew2[0]["why"],
+      "只等、不先回一句（need_reply 关）：照样报，「现在」写不回、只是等", ew2)
+check("empty_wait" not in ids(conf(platform_settings__empty_mention_waiting=False, platform_settings__empty_mention_waiting_need_reply=True))
+      and "empty_wait" not in ids(conf()),
+      "（B7）关掉了 / 这份配置里没有这一项（AstrBot 读配置时会补默认值）：不报")
+check(set(SC.RULES["empty_wait"]["keys"]) == {"platform_settings.empty_mention_waiting", "platform_settings.empty_mention_waiting_need_reply"}
+      and set(SC.RULES["empty_wait"]["keys"]) <= set(SC.KEYS),
+      "empty_wait 读的两个键进了 KEYS（下面拿装好的 AstrBot 默认配置对键名）")
+from core import doctor as DR  # noqa: E402
+
+check(all(any(r == "astrbot:empty_wait" for r, _ in e["fix"]) for e in DR.FAQ if e["id"] in ("noisy", "double"))
+      and DR.name_of("astrbot:empty_wait", None, SC.RULES)[0] == "「只 @ 机器人是否触发等待」",
+      "（B7）「哪里不对」的「群里太吵」「回了两遍」两行都指到这一项（名字照 AstrBot WebUI）")
 check("at_all" not in ids(conf(platform_settings__ignore_at_all=True)), "打开了「忽略 @ 全体成员」：那条建议就没了")
 check(lv(conf(provider_ltm_settings__group_icl_enable=True), "icl_many") == "建议"
       and "icl_off" not in ids(conf(provider_ltm_settings__group_icl_enable=True)),
@@ -189,6 +224,14 @@ print("\n[3 活人感那块关着的不报；几份配置文件；坏配置；�
 check("active_reply" not in ids(conf(provider_ltm_settings__active_reply__enable=True), rhythm=False)
       and "icl_off" not in ids(conf(), rhythm=False) and "mention" not in ids(conf(platform_settings__reply_with_mention=True), rhythm=False),
       "群聊节奏关着：主动回复不算跟它抢、群聊上下文 / @ 发送人也不提")
+check("empty_wait" not in ids(conf(**EW), rhythm=False, gather=False)
+      and "empty_wait" not in ids(conf(**EW), rhythm_live=False, gather_live=False)
+      and "empty_wait" in ids(conf(**EW), rhythm=False)
+      and "empty_wait" in ids(conf(**EW), rhythm_live=False, gather_live=True),
+      "（B7）只 @ 一下按群等：群聊节奏、攒一攒都关着 / 都在给同类插件让路 → 不报；有一个真在干活就报")
+ewf = [x for x in SC.check(conf(**EW), dict(MODS, rhythm_live=False, gather_live=True)) if x["id"] == "empty_wait"]
+check(ewf and "群聊节奏照样当成在找它" not in ewf[0]["fix"] and ewf[0]["fix"].startswith("关掉。关掉后光 @ 不带字它不回"),
+      "群聊节奏没在干活（只剩攒一攒）：改法里不说「群聊节奏照样接下一句」", ewf)
 check("streaming" not in ids(conf(provider_settings__streaming_response=True), rhythm=False, guard=False, send=False)
       and "unique_session" not in ids(conf(platform_settings__unique_session=True), rhythm=False, send=False),
       "流式输出 / 隔离对话：跟它打架的那几块都关着就不报")

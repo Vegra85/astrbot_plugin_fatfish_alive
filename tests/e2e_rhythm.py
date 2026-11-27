@@ -47,6 +47,9 @@ from aiohttp import web
 import jwt
 import websockets
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import privacy_guard as pg  # noqa: E402  tests/ 里的小工具：隐私守护 + 按测试号算编号
+
 PLUGIN_SRC = Path(
     sys.argv[1]
     if len(sys.argv) > 1 and not sys.argv[1].startswith("--")
@@ -60,8 +63,19 @@ VER = re.search(
 SELF, A, B, C, AI = 99999, 30001, 30002, 30003, 50005
 G1, G2, G3, G4, G5, G6, G7 = 7001, 7002, 7003, 7004, 7005, 7006, 7007
 RES = []
+# 隐私守护要搜的：这套用过的号码、群友名字（机器人自己的昵称「大头鲢」不搜）
+GUARD_NUMS = (SELF, A, B, C, AI, G1, G2, G3, G4, G5, G6, G7, 7008, 7011, 7012)
+GUARD_NAMES = ("老王", "小李", "阿珍", "隔壁的机器人")
 BIN = Path(sys.executable).parent
 ASTRBOT = str(BIN / "astrbot") if (BIN / "astrbot").exists() else "astrbot"
+SLOW = float(os.environ.get("E2E_SLOW") or 1)  # 统一做法五.2：机器忙（CI、好几个一起跑）时等待乘它
+try:  # 只读版本号，不 import astrbot.core（统一做法五.1）
+    from importlib.metadata import version as _pkg_version
+
+    AB_VER = _pkg_version("AstrBot")
+except Exception:  # noqa: BLE001
+    AB_VER = ""
+V430 = AB_VER.startswith("4.30")
 
 
 def check(cond, msg, why=""):
@@ -86,7 +100,7 @@ def free_port():
 LLM_PORT, WS_PORT, DASH_PORT = free_port(), free_port(), free_port()
 ROOT = Path(tempfile.mkdtemp(prefix="astrbot-e2e-rhythm-"))
 KIND_LOG = ROOT / "kinds.jsonl"
-SECRET = "e2e-secret-0123456789abcdef0123456789"
+SECRET = "e2e-secret-" + "abcdef" * 6  # 不写 6 位以上的连续数字（统一做法五.2）
 chat_calls, judge_calls, line_calls = [], [], []
 JUDGE = {"answer": "不是", "delay": 0.0}
 PERSONA = "You are a helpful and friendly assistant."  # AstrBot 自带的默认人格
@@ -407,6 +421,9 @@ def conf(rhythm=None, budget=None):
     c["alive"]["preset"] = "custom"  # v0.5.0：这套测的是细项本身（挑着接的概率、最多连着接几轮…归档位管），档位选「自定义」填的才算数
     c["gather"]["enable"] = False
     c["guard"]["enable"] = False
+    # （改测试：B8 加了「5 分钟总闸」，默认 5 分钟最多 5 句、被 @ 回的也算。这套在同一个群里连着测接话 / 判断，
+    # 不关它后面几段都会被总闸拦下 —— 总闸另在最后一段单独测）
+    c["rhythm"]["burst_max"] = 0
     c["rhythm"].update(rhythm or {})
     c["budget"].update(budget or {})
     return c
@@ -537,7 +554,7 @@ async def turn(qq, gid, uid, text="", expect=True, quiet=3.0, **kw):
     """说一句 → 等机器人回（expect=False 时等 quiet 秒确认没回）→ 返回 (回了没有, 这一轮的回话请求, 这一轮记下的 kind)"""
     nc, nk, t0 = len(chat_calls), len(kinds()), time.time()
     await qq.say(gid, uid, text, **kw)
-    got = await qq.wait_sent(gid, t0, timeout=15 if expect else quiet)
+    got = await qq.wait_sent(gid, t0, timeout=15 * SLOW if expect else quiet)
     await asyncio.sleep(
         0.8 if got else 0.3
     )  # 让 after_message_sent 记完（真人也不会一秒内接话）
@@ -654,6 +671,8 @@ async def main():
             text[-1500:],
         )
         s = aiohttp.ClientSession()
+        # 断言里比编号：拿这次临时 AstrBot 里插件用的那份盐算（B1 起面板 / 日志只写「群#xxxx」「人#xxxx」，不写原号）
+        M = pg.masker(ROOT, PLUGIN_SRC)
         code, d = await api_post(s, hdr, {"m": "budget", "do": "full", "hours": -1})
         check(
             code == 200 and (d or {}).get("status") == "ok",
@@ -718,9 +737,11 @@ async def main():
             hist_text(chat)[-500:],
         )
         nsent = len(qq.sent)
+        # （改测试：B7 起「别人刚 @ 了他」的人接着说 = 在回那个人，不再挑着接。以前小李 @ 的是阿珍、下一句正是阿珍说的；
+        # 这里要测的是「挑着接 → 模型回 [[不说]]」，小李那句改成 @ 老王，阿珍说的才是一句没点名的闲聊）
         await qq.say(
-            G1, B, "晚上食堂有红烧肉", at=C
-        )  # 在跟阿珍说：不抢话；AstrBot 的群聊上下文记下了
+            G1, B, "晚上食堂有红烧肉", at=A
+        )  # 在跟老王说：不抢话；AstrBot 的群聊上下文记下了
         await asyncio.sleep(1.5)
         ok, chat, ks = await turn(qq, G1, C, "SILENT 随便说说", expect=False)
         check(
@@ -738,13 +759,29 @@ async def main():
             chat and chat["last"][-400:],
         )
         ok, chat, ks = await turn(qq, G1, A, "那晚上吃啥", at_bot=True)
-        check(
-            ok
-            and "[[不说]]" not in hist_text(chat)
-            and "SILENT" not in hist_text(chat),
-            "[[不说]] 那一轮没进对话记录",
-            hist_text(chat)[-500:],
-        )
+        if not V430:
+            check(
+                ok
+                and "[[不说]]" not in hist_text(chat)
+                and "SILENT" not in hist_text(chat),
+                "[[不说]] 那一轮没进对话记录",
+                hist_text(chat)[-500:],
+            )
+        else:
+            # （改测试：4.30 已知限制。4.30 在 on_llm_request 前后就把这一轮记进对话记录（统一做法一.1 / 一.5），
+            # 停事件拦不住；本插件按复核不整段写回。断言能力行写明「改不了对话记录」、话照样没发（上面那条））
+            async with s.post(
+                f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/extensions/{PNAME}/action",
+                headers=hdr, json={"op": "checkup"},
+            ) as r:
+                await r.read()
+            _, doc = await api_get(s, hdr, "doctor")
+            cap = next((x for x in ((doc or {}).get("data") or {}).get("items") or [] if x.get("id") == "cap.history"), {})
+            check(
+                ok and "改不了" in cap.get("title", ""),
+                "（4.30）[[不说]] 那一轮：话没发；对话记录这个版本改不了 —— 体检「改对话记录」那一行写明「改不了」",
+                (cap, hist_text(chat)[-300:]),
+            )
         lu = chat["last"] if chat else ""
         check(
             "SILENT 随便说说" in lu
@@ -865,6 +902,12 @@ async def main():
             "rule_key": "session_plugin_config",
             "rule_value": {"enabled_plugins": [], "disabled_plugins": [PNAME]},
         }
+        if V430:  # （改测试：4.30 的会话管理只认 config_overrides：按会话覆盖 disabled_plugins，统一做法一.5 那张表）
+            rule = {
+                "umo": f"napcat:GroupMessage:{G6}",
+                "rule_key": "config_overrides",
+                "rule_value": {"disabled_plugins": [PNAME]},
+            }
         async with s.post(
             f"http://127.0.0.1:{DASH_PORT}/api/session/update-rule",
             headers=hdr,
@@ -876,8 +919,8 @@ async def main():
         ok2, _, ks2 = await turn(qq, G6, A, "你刚才说的啥意思", expect=False)
         st_code, d = await api_get(s, hdr, "state")
         g6 = {g["g"]: g for g in ((d or {}).get("data") or {}).get("groups") or []}.get(
-            str(G6), {}
-        )
+            M.gid(G6), {}
+        )  # （改测试：面板按编号认群，不读原群号）
         check(
             ok and not ok2 and not ks2 and g6.get("mode") != "在线",
             "被 @ 照常回（AstrBot 自己回的）；不带 @ 接着说不接；也没进在线（不会去那个群试探、收尾）",
@@ -903,10 +946,10 @@ async def main():
             today,
         )
         check(
-            gm.get(str(G1), {}).get("mode") == "在线"
-            and gm.get(str(G1), {}).get("left_sec", 0) > 3000,
-            "群的状态：G1 在线、还剩快 60 分钟",
-            gm.get(str(G1)),
+            gm.get(M.gid(G1), {}).get("mode") == "在线"
+            and gm.get(M.gid(G1), {}).get("left_sec", 0) > 3000,
+            "群的状态：G1 在线、还剩快 60 分钟（面板按编号「群#xxxx」认群）",
+            gm.get(M.gid(G1)),
         )
         dec = st.get("decisions") or []
         check(
@@ -960,12 +1003,23 @@ async def main():
             check(r.status in (401, 403), f"没登录读不到（{r.status}）")
         code_l, d = await api_post(
             s, hdr, {"m": "rhythm", "op": "lurk", "gk": f"napcat:{G2}"}
-        )
+        )  # 老写法（gk 带原群号）照认
         gm2 = {g["g"]: g for g in ((d or {}).get("data") or {}).get("groups") or []}
         check(
-            code_l == 200 and gm2.get(str(G2), {}).get("mode") == "观望",
-            "面板里让 G2 回观望",
+            code_l == 200 and gm2.get(M.gid(G2), {}).get("mode") == "观望",
+            "面板里让 G2 回观望（老写法 gk 照认）",
             d,
+        )
+        g1ref = gm.get(M.gid(G1), {}).get("gref")
+        code_l, d = await api_post(s, hdr, {"m": "rhythm", "op": "uncool", "ref": g1ref})
+        gm3 = {g["g"]: g for g in ((d or {}).get("data") or {}).get("groups") or []}
+        check(
+            code_l == 200
+            and (d or {}).get("status") == "ok"
+            and g1ref
+            and gm3.get(M.gid(G1), {}).get("mode") == "在线",
+            "面板按钮的新写法：传 ref（不带原群号）清 G1 的收尾冷却（认得出是哪个群、G1 照旧在线）",
+            (g1ref, d if (d or {}).get("status") != "ok" else gm3.get(M.gid(G1))),
         )
         async with s.get(
             f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/{PNAME}/views/panel",
@@ -1072,11 +1126,11 @@ async def main():
         other = await qq.wait_sent(G4, t_ask, timeout=10.0)
         waited = (other[0][2] - t_ask) if other else 99.0
         check(
-            ok and other and waited < 3.0 and len(judge_calls) == nj + 1,
+            ok and other and waited < 3.0 * SLOW and len(judge_calls) == nj + 1,
             f"等模型判断的那几秒里，别的群照常回（{round(waited, 1)} 秒就回了，没被卡住）",
             (ok, waited, len(judge_calls) - nj),
         )
-        got = await qq.wait_sent(G2, t_ask, timeout=7.0)
+        got = await qq.wait_sent(G2, t_ask, timeout=7.0 * SLOW)
         st_code, d = await api_get(s, hdr, "state")
         dec = ((d or {}).get("data") or {}).get("decisions") or []
         check(
@@ -1103,7 +1157,8 @@ async def main():
             and not ok1
             and not ok2
             and not ks2
-            and d0.get("who") == "阿珍"
+            and d0.get("who") == "阿*"  # （改测试：面板名字只留第一个字，人认编号）
+            and d0.get("uid") == M.uid(C)
             and "多半在回他" in d0.get("why", "")
             and "在问" not in d0.get("why", "")
             and d0.get("verdict") == "model_no"
@@ -1122,7 +1177,7 @@ async def main():
             ok
             and not ok2
             and not ks2
-            and "开头叫的是「小李」多半在跟他说" in d0.get("why", "")
+            and "开头叫的是「小*」多半在跟他说" in d0.get("why", "")  # （改测试：理由里的名字记的时候就打码）
             and d0.get("verdict") == "no"
             and len(judge_calls) == nj,
             "阿珍开头叫的是小李（「小李你来段语音吧」）：不当成跟它说（以前算「它刚回的就是他」+「你」就接了）",
@@ -1151,7 +1206,7 @@ async def main():
             asks = [
                 x
                 for x in (await budget_of(s, hdr)).get("recent") or []
-                if x.get("where") == f"群 {G5}" and x.get("kind") == "extra"
+                if x.get("where") == M.gid(G5) and x.get("kind") == "extra"
             ]
             if asks:
                 break
@@ -1233,7 +1288,7 @@ async def main():
         asks = [
             x
             for x in bs.get("recent") or []
-            if x.get("where") == f"群 {G3}" and x.get("kind") == "extra"
+            if x.get("where") == M.gid(G3) and x.get("kind") == "extra"
         ]
         calls1 = (bs.get("parts") or {}).get("calls", 0)
         check(
@@ -1256,7 +1311,7 @@ async def main():
         )
         st_code, d = await api_get(s, hdr, "state")
         st = (d or {}).get("data") or {}
-        g3s = {g["g"]: g for g in st.get("groups") or []}.get(str(G3), {})
+        g3s = {g["g"]: g for g in st.get("groups") or []}.get(M.gid(G3), {})
         check(
             g3s.get("mode") == "收尾冷却" and g3s.get("cool_sec", 0) > 0,
             "被 @ 回了一句也不重新进在线：还是收尾冷却",
@@ -1402,6 +1457,15 @@ async def main():
             "问模型用的还是原来那段判断（不多花 token）",
             jc.get("system", "")[:200],
         )
+        # ═════════ 隐私守护（统一做法一.2：日志、面板、指令回复里不出现测试用的号码和群友名字）═════════
+        src = {"本插件的日志": pg.plugin_log(log_text(), PNAME)}
+        src.update(await pg.panel_texts(s, f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/extensions/{PNAME}", hdr))
+        bad = pg.leaks(src, GUARD_NUMS, GUARD_NAMES)
+        check(
+            not bad,
+            "隐私守护：本插件的日志、面板（state / doctor / spend / export，不带 full=1）里没有测试用的号码和群友名字",
+            bad[:8],
+        )
         if os.environ.get("ALIVE_DUMP"):  # 给面板的渲染检查用（整份状态）
             st_code, d = await api_get(s, hdr, "state")
             Path(os.environ["ALIVE_DUMP"]).write_text(
@@ -1444,10 +1508,11 @@ async def main():
             text[text.find("Traceback") - 300 :][:1500],
         )
         check(
-            "[节奏] 群7003 冷场试探 →" in text
-            and "[节奏] 群7003 收尾潜水 →" in text
-            and "[接话] 群7001" in text,
-            "日志里看得到接话、试探、收尾",
+            f"[节奏] {M.gid(G3)} 冷场试探 →" in text
+            and f"[节奏] {M.gid(G3)} 收尾潜水 →" in text
+            and f"[接话] {M.gid(G1)}" in text,
+            "日志里看得到接话、试探、收尾（群写编号「群#xxxx」，不写原群号）",
+            [x for x in text.splitlines() if "冷场试探" in x or "收尾潜水" in x][-4:],
         )
         await s.close()
     finally:
