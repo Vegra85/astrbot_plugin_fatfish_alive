@@ -256,7 +256,6 @@ class RhythmMod:
         self._it_seq = max((int(x.get("id") or 0) for x in self.it_recent), default=0)
         self._it_pending = []
         self._it_cleaned = ""
-        self._ai_cache = (None, set())
         self._quiet_logged = {}  # （v0.5.0）群 -> 上次在日志里写「免打扰不接」的时间（一个群 10 分钟最多写一次）
         self._alive = True
         self._tasks = set()
@@ -566,26 +565,15 @@ class RhythmMod:
             return True, ""
 
     def _is_ai(self, uid):
-        """认 AI 插件认出来的别人家的 AI：先问它（公开方法 is_bot），没装 / 没开就读它存的 state.json"""
+        """认 AI 插件认出来的别人家的 AI：只问它的公开方法 is_bot。没装 / 没开 / 出错 → 当不知道（不是 AI）。
+        v0.6.1 起不再去读它目录里的 state.json（插件市场规则：只碰自己的目录）"""
         fn = getattr(self._peer(AIGUARD), "is_bot", None)
         if callable(fn):
             try:
                 return bool(fn(str(uid)))
             except Exception:
                 pass
-        p = self.data_dir.parent / AIGUARD / "state.json"
-        try:
-            mt = p.stat().st_mtime
-        except OSError:
-            return False
-        if mt != self._ai_cache[0]:
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-                bots = {str(k) for k in ((d or {}).get("bots") or {})}
-            except Exception:
-                bots = set()
-            self._ai_cache = (mt, bots)
-        return str(uid) in self._ai_cache[1]
+        return False
 
     def _decide(self, gk, uid, name, text, score, why, verdict, took, kind="follow"):
         """记一条接话判断（面板「最近的接话判断」）。uid 只用来显示：存 key + 显示编号，不存原号（alive-03）；

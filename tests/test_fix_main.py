@@ -525,13 +525,15 @@ async def flow():
     check((disk.get("meta") or {}).get("currency_checked") == main.VERSION, "标记写进了盘")
 
     def old_cfg_dir(root_):
-        cdir = Path(root_) / "data" / "config"
-        cdir.mkdir(parents=True, exist_ok=True)
+        """（改测试：v0.6.1 起旧插件的配置只从还装着的旧插件实例上的 config 拿，不读 data/config 里的文件 ——
+        这里装一个假的旧群聊节奏（实例上带着改过的一项）→ (那一项, 装着它的假 Context)"""
         key = next(k for k, v in SCHEMA["rhythm"]["items"].items() if v.get("type") == "bool" and k != "show_advanced"
                    and k != "enable")
-        (cdir / "astrbot_plugin_fatfish_rhythm_config.json").write_text(
-            json.dumps({key: not SCHEMA["rhythm"]["items"][key]["default"]}), encoding="utf-8")
-        return key
+        old = SimpleNamespace(name="astrbot_plugin_fatfish_rhythm", root_dir_name="astrbot_plugin_fatfish_rhythm", activated=True,
+                              star_cls=SimpleNamespace(config={key: not SCHEMA["rhythm"]["items"][key]["default"]}))
+        ctx = FakeCtx()
+        ctx.get_registered_star = lambda n, _o=old: _o if n == _o.name else None
+        return key, ctx
 
     def risky():
         return Cfg({"alive": {"preset": "default", "enabled": True, "quiet_hours": []}, "gather": {},
@@ -543,7 +545,7 @@ async def flow():
                                  ("backup", ({"schema": 1, "meta": {}}, "backup:x"), "N2 存档从备份恢复"),
                                  ("broken", (None, "broken"), "N2 存档坏了、从空的开始")):
         root = tempfile.mkdtemp(prefix="alive_fm_up_")
-        key = old_cfg_dir(root)
+        key, octx = old_cfg_dir(root)
         os.environ["ASTRBOT_ROOT"] = root
         main.FatfishAlive._load_state = staticmethod(lambda path, _g=got_state: _g)
         Cfg.saved = 0
@@ -551,7 +553,7 @@ async def flow():
         try:
             fk._HOOK_CACHE.clear()
             c = risky()
-            p = main.FatfishAlive(FakeCtx(), c)
+            p = main.FatfishAlive(octx, c)
             p.sp = False
         finally:
             main.FatfishAlive._load_state = orig
@@ -585,6 +587,64 @@ async def flow():
     check(c["alive"]["preset"] == "custom" and c["send"]["self_split"] is False and c["budget"]["currency"] == "USD" and Cfg.saved >= 1,
           "对照：正常读到的老存档（升级上来的）照旧改：档位自定义、自己分段关、显示美元", (c, Cfg.saved))
     await p.terminate()
+
+    # ═══════════════ v0.6.1 搬旧配置：只从还装着的旧插件实例上拿 ═══════════════
+    print("\n[v0.6.1 搬旧配置：只从还装着的旧插件实例上的 config 拿，不读 data/config；比本插件晚加载的等它加载好再搬]")
+
+    def old_star(name, conf):
+        return SimpleNamespace(name=name, root_dir_name=name, activated=True,
+                               star_cls=SimpleNamespace(config=conf) if conf is not None else None)
+
+    def fresh(stars):
+        root_ = tempfile.mkdtemp(prefix="alive_fm_old_")
+        cdir = Path(root_) / "data" / "config"
+        cdir.mkdir(parents=True)
+        (cdir / "astrbot_plugin_fatfish_budget_config.json").write_text(json.dumps({"half_usd": 0.8}), encoding="utf-8")
+        (cdir / "astrbot_plugin_fatfish_gather_config.json").write_text(json.dumps({"private": False}), encoding="utf-8")
+        os.environ["ASTRBOT_ROOT"] = root_
+        fk._HOOK_CACHE.clear()
+        ctx = FakeCtx()
+        ctx.get_registered_star = lambda n: stars.get(n)
+        c = Cfg({"alive": {"preset": "default", "enabled": True, "quiet_hours": []}, "gather": {}, "rhythm": {},
+                 "budget": {}, "guard": {}, "send": {}, "compat": {}})
+        q = main.FatfishAlive(ctx, c)
+        q.sp = False
+        return q, c, root_
+
+    stars = {"astrbot_plugin_fatfish_gather": old_star("astrbot_plugin_fatfish_gather", {"base_sec": 2.5}),
+             "astrbot_plugin_fatfish_budget": old_star("astrbot_plugin_fatfish_budget", None)}  # 省 token 停用着：AstrBot 不建实例
+    n0 = len(CAP.lines)
+    q, c, root_ = fresh(stars)
+    check(c["gather"].get("base_sec") == 2.5 and "private" not in c["gather"] and "half_usd" not in c["budget"]
+          and c["alive"]["preset"] == "custom" and q.store.data["meta"].get("config_migrated") is True,
+          "装着、开着的旧攒一攒：从它实例上的配置搬（档位跟着改「自定义」）；data/config 里的文件不读；停用的旧省 token 搬不了",
+          (c["gather"], c["budget"], c["alive"]))
+    check(set(q._cfg_wait.values()) == {"astrbot_plugin_fatfish_rhythm", "astrbot_plugin_fatfish_budget"}
+          and since(n0, "把旧插件配置里改过的项搬过来了"),
+          "还没看到实例的两个记下来（这次运行里晚加载好了再搬）；日志说了搬了什么", q._cfg_wait)
+    late = old_star("astrbot_plugin_fatfish_rhythm", {"window_sec": 200.0})
+    await q.on_plugin_load(late)
+    check(c["rhythm"].get("window_sec") == 200.0 and set(q._cfg_wait.values()) == {"astrbot_plugin_fatfish_budget"},
+          "旧群聊节奏比本插件晚加载：on_plugin_loaded 时再搬它的", (c["rhythm"], q._cfg_wait))
+    await q.on_plugin_load(old_star("astrbot_plugin_fatfish_budget", None))
+    await q.on_plugin_load(old_star("astrbot_plugin_group_chat_plus", {"half_usd": 0.8}))
+    check("half_usd" not in c["budget"] and set(q._cfg_wait.values()) == {"astrbot_plugin_fatfish_budget"},
+          "停用的（没有实例）、不是旧三个插件的：不搬", c["budget"])
+    await q.terminate()
+    q2 = main.FatfishAlive(FakeCtx(), c)
+    q2.sp = False
+    await q2.on_plugin_load(old_star("astrbot_plugin_fatfish_budget", {"half_usd": 0.8}))
+    check(not q2._cfg_wait and "half_usd" not in c["budget"],
+          "第二次加载起（已经搬过）：旧插件再加载也不搬", (q2._cfg_wait, c["budget"]))
+    await q2.terminate()
+    pd = Path(root_) / "data" / "plugin_data"
+    check(sorted(x.name for x in pd.iterdir()) == [main.PLUGIN_NAME] and not (pd / "fatfish_common").exists(),
+          "（v0.6.1）plugin_data 下只有本插件自己的目录（盐、存档都在里面，没建 fatfish_common）",
+          sorted(x.name for x in pd.iterdir()))
+    q3, c3, _ = fresh({"astrbot_plugin_fatfish_gather": old_star("astrbot_plugin_fatfish_gather", {"base_sec": 2.0})})
+    check("base_sec" not in c3["gather"] and c3["alive"]["preset"] == "default",
+          "旧配置里那一项跟默认值一样（没改过）：不搬，档位不动", (c3["gather"], c3["alive"]))
+    await q3.terminate()
 
     # ═══════════════ N10 / N11 省 token ═══════════════
     print("\n[N10 gpt-5.1-mini / nano 的价；N11 显示字典合并]")

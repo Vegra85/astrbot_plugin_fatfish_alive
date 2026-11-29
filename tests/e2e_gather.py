@@ -1316,6 +1316,7 @@ async def test_panel():
 async def main():
     make_images()
     setup_root()
+    pd_before = pg.tree(ROOT, PNAME)  # （v0.6.1）开跑前 data/plugin_data 下本插件目录以外的东西
     app = web.Application()
     app.router.add_post("/v1/chat/completions", chat_completions)
     app.router.add_get("/v1/models", models)
@@ -1468,6 +1469,14 @@ async def main():
                 not bad,
                 "隐私守护：本插件的日志、面板（state / doctor / spend / export，不带 full=1）里没有测试用的号码和群友名字",
                 bad[:8],
+            )
+            # （v0.6.1 插件市场规则：插件只写自己的 data/plugin_data/<插件名>/）
+            extra = pg.strays(ROOT, PNAME, pd_before)
+            check(
+                not extra and not (ROOT / "data" / "plugin_data" / "fatfish_common").exists()
+                and (ROOT / "data" / "plugin_data" / PNAME / "fishkit_mask_salt.txt").is_file(),
+                "跑完：data/plugin_data 下除了本插件目录，没有本插件建出来的别的目录或文件（盐在本插件目录里，没有 fatfish_common）",
+                extra[:10],
             )
         text = log_text()
         check(

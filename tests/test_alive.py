@@ -156,58 +156,37 @@ for n, v in old.items():
     p = pd / f"astrbot_plugin_fatfish_{n}"
     p.mkdir(parents=True)
     (p / "state.json").write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
+# （改测试：v0.6.1 插件市场规则 —— 插件只碰自己的 data/plugin_data/<插件名>/。旧三个插件的存档在它们自己的目录里、也没有公开接口：
+# 不再读、不再迁；以前迁过的 meta.migrated 标记原样留着）
+before = {x.relative_to(pd).as_posix(): x.read_bytes() for x in pd.rglob("*") if x.is_file()}
 warns = []
 st = stt.StateStore(pd / "astrbot_plugin_fatfish_alive", warn=warns.append)
 check(
-    sorted(st.migrated) == ["budget", "gather", "rhythm"],
-    "第一次装：三个旧存档都接上了",
-    st.migrated,
+    st.migrated == [] and st.get("gather") == {} and st.get("rhythm") == {} and st.get("budget") == {}
+    and "migrated" not in (st.data.get("meta") or {}),
+    "（v0.6.1）第一次装、旁边有旧三个插件的存档：不读、不迁（从空的开始），也不打「迁过了」的标记",
+    (st.migrated, st.data.get("meta")),
 )
+st.register("gather", lambda: {"stats": {"merges": 1}})
+st.save(force=True)
+after = {x.relative_to(pd).as_posix(): x.read_bytes() for x in pd.rglob("*") if x.is_file()}
 check(
-    st.get("gather")["stats"]["merges"] == 5
-    and st.get("rhythm")["stats"]["follow"] == 7
-    and st.get("budget")["spent"] == [[T, 0.5]],
-    "内容原样搬过来",
+    {k: v for k, v in after.items() if not k.startswith("astrbot_plugin_fatfish_alive/")} == before
+    and sorted(x.name for x in pd.iterdir())
+    == ["astrbot_plugin_fatfish_alive", "astrbot_plugin_fatfish_budget", "astrbot_plugin_fatfish_gather", "astrbot_plugin_fatfish_rhythm"]
+    and (pd / "astrbot_plugin_fatfish_alive" / "state.json").is_file(),
+    "存档只写进本插件目录：旧目录一个字节没动，plugin_data 下没多出别的东西",
+    sorted(set(after) - set(before)),
 )
-check(
-    (pd / "astrbot_plugin_fatfish_gather" / "state.json").exists(),
-    "旧目录原样留着（只读，不删）",
-)
-saved = json.loads(
-    (pd / "astrbot_plugin_fatfish_alive" / "state.json").read_text(encoding="utf-8")
-)
-check(
-    saved["meta"]["migrated"]["from"] == ["gather", "rhythm", "budget"]
-    and saved["schema"] == 1,
-    "迁完马上写了盘、打了「迁过了」的标记",
-    saved.get("meta"),
-)
+pm0 = pd / "astrbot_plugin_fatfish_alive" / "state.json"
+pm0.write_text(json.dumps({"schema": 1, "gather": {"stats": {"merges": 5}},
+                           "meta": {"migrated": {"at": int(T), "from": ["gather"], "failed": []}}}), encoding="utf-8")
 st2 = stt.StateStore(pd / "astrbot_plugin_fatfish_alive")
 check(
-    st2.migrated == [] and st2.get("gather")["stats"]["merges"] == 5,
-    "第二次起：不再迁，用新存档",
-)
-(pd / "astrbot_plugin_fatfish_gather" / "state.json").write_text(
-    json.dumps({"stats": {"merges": 99}}), encoding="utf-8"
-)
-st3 = stt.StateStore(pd / "astrbot_plugin_fatfish_alive")
-check(st3.get("gather")["stats"]["merges"] == 5, "旧存档后来变了也不会覆盖新的")
-
-pd2 = tmp / "pd2"
-(pd2 / "astrbot_plugin_fatfish_gather").mkdir(parents=True)
-(pd2 / "astrbot_plugin_fatfish_gather" / "state.json").write_text(
-    "{坏的", encoding="utf-8"
-)
-(pd2 / "astrbot_plugin_fatfish_rhythm").mkdir(parents=True)
-(pd2 / "astrbot_plugin_fatfish_rhythm" / "state.json").write_text(
-    json.dumps(old["rhythm"]), encoding="utf-8"
-)
-s4 = stt.StateStore(pd2 / "astrbot_plugin_fatfish_alive")
-mg = s4.data["meta"]["migrated"]
-check(
-    mg["from"] == ["rhythm"] and mg["failed"] == ["gather"] and s4.get("gather") == {},
-    "旧存档坏了：这一块从零开始，其余照迁，写明哪块失败",
-    mg,
+    st2.migrated == [] and st2.get("gather")["stats"]["merges"] == 5
+    and st2.data["meta"]["migrated"]["from"] == ["gather"],
+    "以前（v0.6.0 及更早）迁过的：存档照用，「迁过了」的标记原样留着（面板「旧存档迁移」照旧显示）",
+    st2.data.get("meta"),
 )
 s5 = stt.StateStore(tmp / "empty" / "astrbot_plugin_fatfish_alive")
 check(
@@ -240,23 +219,18 @@ check(
 
 # ═══════════════ 4 配置迁移 ═══════════════
 print("\n[4 配置迁移]")
-cdir = tmp / "config"
-cdir.mkdir()
-(cdir / "astrbot_plugin_fatfish_gather_config.json").write_text(
-    json.dumps({"base_sec": 3.5, "private": False, "max_sec": 15.0, "未知项": 1}),
-    encoding="utf-8",
-)
-(cdir / "astrbot_plugin_fatfish_rhythm_config.json").write_text(
-    json.dumps({"window_sec": 200, "bot_names": ["小鱼"]}), encoding="utf-8"
-)
-(cdir / "astrbot_plugin_fatfish_budget_config.json").write_text(
-    json.dumps({"half_usd": 0.8}), encoding="utf-8"
-)
+# （改测试：v0.6.1 起只从还装着的旧插件实例上的 config 拿，不读 data/config 里的文件：
+# 以前传配置目录，现在传「旧插件名 → 它的配置」（main 从 get_registered_star(...).star_cls.config 取）
+olds_cfg = {
+    "astrbot_plugin_fatfish_gather": {"base_sec": 3.5, "private": False, "max_sec": 15.0, "未知项": 1},
+    "astrbot_plugin_fatfish_rhythm": {"window_sec": 200, "bot_names": ["小鱼"]},
+    "astrbot_plugin_fatfish_budget": {"half_usd": 0.8},
+}
 defaults = {
     g: {k: i.get("default") for k, i in v["items"].items()} for g, v in SCHEMA.items()
 }
 cfg = json.loads(json.dumps(defaults))
-moved = stt.migrate_config(cfg, cdir, SCHEMA)
+moved = stt.migrate_config(cfg, olds_cfg, SCHEMA)
 check(
     cfg["gather"]["base_sec"] == 3.5
     and cfg["gather"]["private"] is False
@@ -273,15 +247,36 @@ check(
 )
 cfg2 = json.loads(json.dumps(defaults))
 cfg2["gather"]["base_sec"] = 9.0
-stt.migrate_config(cfg2, cdir, SCHEMA)
+stt.migrate_config(cfg2, olds_cfg.get, SCHEMA)
 check(
     cfg2["gather"]["base_sec"] == 9.0 and cfg2["gather"]["private"] is False,
-    "新插件里已经改过的不动，其余照搬",
+    "新插件里已经改过的不动，其余照搬（也认「旧插件名 → 配置」的函数）",
 )
 cfg3 = json.loads(json.dumps(defaults))
 check(
-    stt.migrate_config(cfg3, tmp / "nope", SCHEMA) == {} and cfg3 == defaults,
-    "旁边没有旧配置：什么也不动",
+    stt.migrate_config(cfg3, {}, SCHEMA) == {} and cfg3 == defaults
+    and stt.migrate_config(cfg3, lambda n: None, SCHEMA) == {} and cfg3 == defaults,
+    "旧插件一个都没装（看不到实例上的配置）：什么也不动",
+)
+
+
+def _boom(n):
+    raise RuntimeError("x")
+
+
+cfg4 = json.loads(json.dumps(defaults))
+check(
+    stt.migrate_config(cfg4, _boom, SCHEMA) == {} and cfg4 == defaults,
+    "取旧插件配置出错：当没装，不往外抛",
+)
+cdir = tmp / "config"
+cdir.mkdir()
+(cdir / "astrbot_plugin_fatfish_gather_config.json").write_text(json.dumps({"base_sec": 3.5}), encoding="utf-8")
+cfg5 = json.loads(json.dumps(defaults))
+check(
+    stt.migrate_config(cfg5, {}, SCHEMA) == {} and cfg5 == defaults
+    and "cfg_dir" not in stt.migrate_config.__code__.co_varnames,
+    "（v0.6.1）data/config 里有旧插件的配置文件、可旧插件没装：不读那个文件",
 )
 
 # ═══════════════ 5 让路检测 ═══════════════
@@ -387,14 +382,13 @@ check(
     == ["qq_enhance"],
     "qq_enhance 的消息防抖关着：不冲突、不让路；开着：让攒一攒",
 )
-cfgd = tmp / "cfgdir"
-cfgd.mkdir(exist_ok=True)
-(cfgd / "astrbot_plugin_qq_enhance_config.json").write_text(
-    json.dumps({"debounce": {"enabled": False}}), encoding="utf-8"
-)
+# （改测试：v0.6.1 起插件实例上看不到配置时，不再去读 data/config 里它的配置文件 —— 按读不到（它的默认：防抖开着）处理）
 check(
-    compat.detect([star("astrbot_plugin_qq_enhance")], own=mine, cfg_dir=cfgd) == [],
-    "插件实例上看不到配置时，读 data/config 里它的配置文件（防抖关着 → 不让路）",
+    [x[0] for x in compat.detect([star("astrbot_plugin_qq_enhance")], own=mine)] == ["qq_enhance"]
+    and "cfg_dir" not in compat.detect.__code__.co_varnames
+    and "cfg_dir" not in compat._section_on.__code__.co_varnames
+    and "cfg_dir" not in compat._conf.__code__.co_varnames,
+    "（v0.6.1）插件实例上看不到配置：不读 data/config 里它的配置文件，当它的防抖开着（它的默认）→ 让攒一攒",
 )
 check(
     compat.detect([star("astrbot_plugin_smoothchat")], extra=["smoothchat"], own=mine)[

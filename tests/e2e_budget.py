@@ -483,6 +483,7 @@ def usd(miss, hit, out):
 
 async def main():
     setup_root()
+    pd_before = pg.tree(ROOT, PNAME)  # （v0.6.1）开跑前 data/plugin_data 下本插件目录以外的东西
     # 曲线调得很陡：花一点点钱意愿就到 0；私聊、接话的次方 0（永远回）；找它 / 插话 / 冒泡的次方 1000（意愿不到 100% 就几乎回不了）
     set_plugin(
         half_usd=1e-6,
@@ -1109,6 +1110,14 @@ async def main():
             f"隐私守护：本插件的日志、面板（state / doctor / spend / export，不带 full=1）、{len(CMD_SAID)} 条指令回复里"
             "没有测试用的号码和群友名字",
             bad[:8],
+        )
+        # （v0.6.1 插件市场规则：插件只写自己的 data/plugin_data/<插件名>/）
+        extra = pg.strays(ROOT, PNAME, pd_before)
+        check(
+            not extra and not (ROOT / "data" / "plugin_data" / "fatfish_common").exists()
+            and (ROOT / "data" / "plugin_data" / PNAME / "fishkit_mask_salt.txt").is_file(),
+            "跑完：data/plugin_data 下除了本插件目录，没有本插件建出来的别的目录或文件（盐在本插件目录里，没有 fatfish_common）",
+            extra[:10],
         )
         await s.close()
         text = log_text()

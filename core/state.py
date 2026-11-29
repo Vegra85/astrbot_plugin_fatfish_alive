@@ -4,7 +4,8 @@
     {"schema": 1, "gather": {...}, "rhythm": {...}, "budget": {...}, "guard": {...}, "meta": {"migrated": {...}}}
 
 每一块的内容跟原来那个插件存的一样（所以旧存档整块搬过来就能用）。
-首次加载时如果旁边有旧三个插件的 plugin_data，自动迁移一次（只读，不删旧目录），迁完写 meta.migrated 标记。
+v0.6.1 起不再读旁边旧三个插件的 plugin_data（插件市场规则：插件只碰自己的 data/plugin_data/<插件名>/；它们也没有公开接口给存档）：
+以前迁过的 meta.migrated 标记原样留着（面板照旧显示），没迁过的不再迁。
 
 另外 Shared 是三个模块共用的几样东西：最近的群聊（含她自己说的）、她刚回了谁、每个群多吵。
 
@@ -54,8 +55,10 @@ def load_plain(path):
 
 
 def write_plain(path, data):
-    """默认的写法（没注入 fishkit 时）：先写 .tmp 再替换；出错照旧往外抛（调用的地方接住、写一条提示）"""
+    """默认的写法（没注入 fishkit 时）：先写 .tmp 再替换；出错照旧往外抛（调用的地方接住、写一条提示）。
+    目录还没有就建（v0.6.1：以前第一次加载时迁移那一步顺手建了，现在不迁了；跟 fishkit 的写法一样）"""
     p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
@@ -91,7 +94,11 @@ class StateStore:
         if not isinstance(d, dict) and how not in ("missing", "unreadable"):
             self.loaded_from = "broken"  # 读出来不是对象（手改坏了）：当坏了
         self.data.setdefault("schema", SCHEMA)
-        self.migrated = self._migrate()  # 这次迁移了哪几块（[] = 没迁 / 之前迁过了）
+        self.migrated = []  # 这次迁移了哪几块：v0.6.1 起不再读旧插件的存档，总是 []（老代码 / 单测照旧认这个属性）
+        if self.loaded_from == "missing" and not self.readonly:
+            # 新装：马上写一份空存档（以前是迁移那一步顺手写的；盘上的样子跟以前一样，第二次写起才有每天的 .bak）
+            self.mark()
+            self._write_now(block=True, what="新建存档")
         if str(self.loaded_from).startswith("backup:") and not self.readonly:
             # 读坏了、用了备份：马上把主文件写回去（不写回的话，这次没改东西又被强杀时，下次开机主文件不在、当成新装）
             self.save(force=True)
@@ -135,40 +142,6 @@ class StateStore:
         if lf == "broken":
             return "存档坏了、也没有能用的备份：从空的开始"
         return ""
-
-    # ───────── 迁移 ─────────
-    def _migrate(self):
-        if self.readonly:  # 读不了：别拿旧插件的存档盖掉盘上那份（下次读得了再迁）
-            return []
-        meta = self.data.setdefault("meta", {})
-        if not isinstance(meta, dict):
-            meta = self.data["meta"] = {}
-        if meta.get("migrated"):
-            return []
-        got, bad = [], []
-        root = self.dir.parent
-        for name, old in OLD_PLUGINS.items():
-            if isinstance(self.data.get(name), dict) and self.data[name]:
-                continue  # 新插件自己已经有这一块了：不覆盖
-            p = root / old / "state.json"
-            if not p.is_file():
-                continue
-            d = read_json(p)
-            if isinstance(d, dict):
-                self.data[name] = d
-                got.append(name)
-            else:
-                bad.append(name)  # 旧存档坏了：这一块从零开始（旧文件原样留着）
-        meta["migrated"] = {"at": int(self.clock()), "from": got, "failed": bad}
-        self.mark()
-        try:
-            self.dir.mkdir(parents=True, exist_ok=True)
-        except Exception as e:  # noqa: BLE001
-            self.warn(f"迁移后写存档失败：{e!r}")
-            return got
-        if not self._write_now(block=True, what="迁移后写存档"):
-            pass  # 已经写了提示；留着 dirty，后台下次再写
-        return got
 
     # ───────── 读 / 存 ─────────
     def get(self, name):
@@ -304,16 +277,19 @@ class Shared:
         return round(n / (window / 60.0), 2)
 
 
-def migrate_config(config, cfg_dir, schema, groups=None):
-    """旧三个插件各自的配置（data/config/astrbot_plugin_fatfish_<x>_config.json）→ 搬进新插件对应的分组。
+def migrate_config(config, old_conf, schema, groups=None):
+    """旧三个插件各自的配置 → 搬进新插件对应的分组。
+    old_conf(旧插件名) → 它的配置（dict；v0.6.1 起只从还装着、开着的旧插件实例上的 config 拿，不读 data/config 里的文件）/ None = 没装、
+    停用了或看不到 → 跳过这一个。也可以直接给 {旧插件名: 配置}。
     只搬「新插件里还是默认值、旧配置里改过」的项（新插件里你已经改过的不动）。→ {分组: {项: 值}}（搬了什么）
     config：总配置（AstrBotConfig 或 dict，分组是里面的子 dict，直接就地改）；schema：_conf_schema.json 读出来的东西"""
     moved = {}
+    get = old_conf if callable(old_conf) else (lambda n: (old_conf or {}).get(n))
     for grp, old in (groups or OLD_PLUGINS).items():
-        p = Path(cfg_dir) / f"{old}_config.json"
-        if not p.is_file():
-            continue
-        d = read_json(p)
+        try:
+            d = get(old)
+        except Exception:  # noqa: BLE001  看不到当没装
+            d = None
         sub = config.get(grp) if hasattr(config, "get") else None
         items = ((schema.get(grp) or {}).get("items")) or {}
         if not isinstance(d, dict) or not isinstance(sub, dict) or not items:

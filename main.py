@@ -132,7 +132,7 @@ from .core.budget import SOUGHT_KINDS, pick_kind
 from .core.conf import PRESET_NAME, Sub, covered_rows, preset_changed, preset_of, truthy, upgrade_preset
 from .core.guard import ERR_NAMES
 from .core.rhythm import RESET_FLAG
-from .core.state import Shared, StateStore, migrate_config
+from .core.state import OLD_PLUGINS, Shared, StateStore, migrate_config
 from .modules.budget_mod import BudgetMod
 from .modules.gather_mod import GatherMod
 from .modules.guard_mod import GuardMod, astr_redact
@@ -143,7 +143,7 @@ from .modules.spend_mod import NAMES as SPEND_NAMES
 from .modules.spend_mod import SpendMod
 
 PLUGIN_NAME = "astrbot_plugin_fatfish_alive"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 TAG = "[活人感]"
 WAIT_PRIORITY = 10**6  # on_waiting_llm_request：比「认 AI」(sys.maxsize) 后、比别的插件默认的 0 先
 RAW_IDS_MIN = 30  # 排障显示原号（alive.debug_raw_ids）开着超过这么多分钟就当它关了
@@ -345,7 +345,7 @@ class FatfishAlive(Star):
         except Exception:
             self.data_dir = Path(os.getcwd()) / "data" / "plugin_data" / PLUGIN_NAME
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        # 隐私打码（alive-03）：盐 9 个插件共用（plugin_data/fatfish_common/），写不了退回插件自己目录；
+        # 隐私打码（alive-03）：盐只存在本插件的数据目录（v0.6.1 起，插件市场规则：只写自己的 plugin_data/<插件名>/），写不了只在内存里；
         # 排障显示原号开着超过 30 分钟就当它关了（复查 S1：开始时间记在存档里，重载 / 重启不重新计时；配置先关再开才重新计时）
         self.raw_ids = _RawIdsSwitch(
             lambda: truthy(self.sub("alive").get("debug_raw_ids"), False), RAW_IDS_MIN,
@@ -410,6 +410,7 @@ class FatfishAlive(Star):
         self._cfg_pending = False
         self._currency_pending = False  # （复查 S15）「显示货币」改成美元了、配置还没真存上：存上了才打 currency_checked
         self._restored_noted = False  # （复查 N2）「存档是恢复来的、这次不做一次性配置升级」只说一次
+        self._cfg_wait = {}  # （v0.6.1）第一次加载的这次运行里还没看到实例的旧插件：分组 → 旧插件名（它晚加载好了再搬它的配置）
         self._migrate_currency()  # （B11）「显示货币」：新装按人民币显示，升级上来的第一次加载写成美元（只做一次）
         self._migrate_config()
         self._migrate_preset()  # 要在搬旧配置之后：搬进来的也算「以前改过的」
@@ -424,10 +425,6 @@ class FatfishAlive(Star):
         except Exception as e:  # noqa: BLE001  对照表出错不能连累插件加载
             self._faq = []
             logger.warning(f"{TAG} 「哪里不对」对照表读不出来：{e!r}"[:200])
-        if self.store.migrated:
-            logger.info(
-                f"{TAG} 第一次加载：把旧插件的存档搬进来了（{'、'.join(self.store.migrated)}；旧目录没动）"
-            )
         self._register_web()
 
     async def initialize(self):
@@ -670,7 +667,9 @@ class FatfishAlive(Star):
         return ""
 
     def _migrate_config(self):
-        """第一次加载：旧三个插件的配置里改过的项，搬进新插件对应的分组（新插件里已经改过的不动）。只试一次"""
+        """第一次加载：旧三个插件的配置里改过的项，搬进新插件对应的分组（新插件里已经改过的不动）。只试一次。
+        （v0.6.1）只从还装着的旧插件实例上的 config 拿（AstrBot 给它的那份），没装 / 停用的跳过，不再读 data/config 里的文件
+        （插件市场规则：只碰自己的目录）。这次运行里比本插件晚加载的旧插件，等它加载好了再搬（on_plugin_loaded → _migrate_late）"""
         meta = self.store.data.setdefault("meta", {})
         if meta.get("config_migrated"):
             return
@@ -681,15 +680,46 @@ class FatfishAlive(Star):
         if how:  # （复查 N2）存档是恢复来的：只打标记
             self.store.save(force=True)
             return
+        self._cfg_wait = dict(OLD_PLUGINS)
+        self._move_old_config()
+
+    def _old_conf(self, old, md=None):
+        """（v0.6.1）旧插件装着时它实例上的配置 → dict；没装 / 停用了（AstrBot 不建实例）/ 实例上没有 config → None。
+        md：on_plugin_loaded 给的那个插件（不给就按名字找）"""
         try:
-            schema = json.loads(
-                (Path(__file__).parent / "_conf_schema.json").read_text(
-                    encoding="utf-8"
-                )
-            )
-            moved = migrate_config(
-                self.config, self.data_dir.parent.parent / "config", schema
-            )
+            if md is None:
+                md = self.context.get_registered_star(old)
+            if md is None:
+                md = next((x for x in (self.context.get_all_stars() or [])
+                           if old in (getattr(x, "name", None), getattr(x, "root_dir_name", None))), None)
+            cfg = getattr(getattr(md, "star_cls", None), "config", None)
+            if isinstance(cfg, dict) or (cfg is not None and hasattr(cfg, "items")):
+                return dict(cfg)
+        except Exception:  # noqa: BLE001  拿不到当没装
+            pass
+        return None
+
+    def _move_old_config(self, md=None):
+        """从还在等的旧插件（_cfg_wait）里搬配置：md=None → 现在看得到实例的都搬；给了 md → 只看它。→ 搬了什么"""
+        wait = self._cfg_wait
+        if not wait:
+            return {}
+        try:
+            if md is not None:
+                names = {str(getattr(md, a, "") or "") for a in ("name", "root_dir_name")} - {""}
+                groups = {g: o for g, o in wait.items() if o in names}
+            else:
+                groups = dict(wait)
+            got = {}
+            for g, o in groups.items():
+                c = self._old_conf(o, md)
+                if c is not None:
+                    got[o] = c
+                    wait.pop(g, None)
+            if not got:
+                return {}
+            schema = self._schema or json.loads((Path(__file__).parent / "_conf_schema.json").read_text(encoding="utf-8"))
+            moved = migrate_config(self.config, got, schema, groups={g: o for g, o in groups.items() if o in got})
             if moved:
                 self._save_config()
                 self.store.save(force=True)
@@ -697,10 +727,41 @@ class FatfishAlive(Star):
                     f"{TAG} 把旧插件配置里改过的项搬过来了："
                     + "；".join(f"{g}（{'、'.join(d)}）" for g, d in moved.items())
                 )
+            return moved
         except Exception as e:
             logger.warning(
                 f"{TAG} 搬旧配置失败（不影响使用，新配置都是默认值）：{e!r}"[:200]
             )
+            return {}
+
+    def _migrate_late(self, md):
+        """（v0.6.1）第一次加载的这次运行里，旧插件比本插件晚加载好：这时再搬它的配置；搬进来的有档位管的项、档位还是「默认」→
+        照 _migrate_preset 改成「自定义」（按以前改的走）"""
+        if self._closed or not self._cfg_wait or md is None:
+            return
+        try:
+            if self._move_old_config(md):
+                self._preset_fix()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"{TAG} 档位的升级检查出错（不影响使用）：{e!r}"[:200])
+
+    def _preset_fix(self):
+        """档位还是「默认」、档位管的项里有改过的 → 档位设成「自定义」、存配置、日志说一次 → 改了哪几项（[] = 不用动）"""
+        changed = upgrade_preset(self.config)
+        if changed:
+            self._save_config()
+            names = []
+            for ref in changed:
+                g, _, k = ref.partition(".")
+                try:
+                    names.append(self._schema[g]["items"][k]["description"].replace("（档位管）", ""))
+                except Exception:  # noqa: BLE001
+                    names.append(ref)
+            logger.info(
+                f"{TAG} 升级到 v{VERSION}：档位管的项里你以前改过「{'、'.join(names)}」→ 档位设成「自定义」，"
+                "跟以前一样按你填的走（想用档位：配置最上面「档位」换成安静 / 默认 / 话多）"
+            )
+        return changed
 
     def _migrate_preset(self):
         """（v0.5.0）升级的那一次：AstrBot 给新加的「档位」补的是「默认」；可档位管的 12 项里你以前改过的话，
@@ -716,23 +777,9 @@ class FatfishAlive(Star):
             self.store.save(force=True)
             return
         try:
-            changed = upgrade_preset(self.config)
-            if changed:
-                self._save_config()
+            self._preset_fix()
             meta["preset_checked"] = VERSION
             self.store.save(force=True)
-            if changed:
-                names = []
-                for ref in changed:
-                    g, _, k = ref.partition(".")
-                    try:
-                        names.append(self._schema[g]["items"][k]["description"].replace("（档位管）", ""))
-                    except Exception:  # noqa: BLE001
-                        names.append(ref)
-                logger.info(
-                    f"{TAG} 升级到 v{VERSION}：档位管的项里你以前改过「{'、'.join(names)}」→ 档位设成「自定义」，"
-                    "跟以前一样按你填的走（想用档位：配置最上面「档位」换成安静 / 默认 / 话多）"
-                )
         except Exception as e:  # noqa: BLE001
             logger.warning(f"{TAG} 档位的升级检查出错（不影响使用）：{e!r}"[:200])
 
@@ -1701,12 +1748,7 @@ class FatfishAlive(Star):
             self._yield_at = now
             try:
                 extra = list(self.sub("compat").get("extra_plugins") or [])
-                found = compat.detect(
-                    self._stars(),
-                    extra=extra,
-                    own=PLUGIN_NAME,
-                    cfg_dir=self.data_dir.parent.parent / "config",
-                )
+                found = compat.detect(self._stars(), extra=extra, own=PLUGIN_NAME)  # （v0.6.1）对方配置只看它实例上的，不读 data/config
             except Exception as e:
                 logger.debug(f"{TAG} 查同类插件出错：{e!r}")
                 found = self._yield_found
@@ -1888,7 +1930,9 @@ class FatfishAlive(Star):
 
     @_hook("on_plugin_loaded")
     async def on_plugin_load(self, metadata=None):
-        """（B9 统一做法一.6）别的插件装上 / 启用 / 重载好了：马上重新查让路（不用等 20 秒）。两版都有这个钩子，老版本没有就不挂"""
+        """（B9 统一做法一.6）别的插件装上 / 启用 / 重载好了：马上重新查让路（不用等 20 秒）。两版都有这个钩子，老版本没有就不挂。
+        （v0.6.1）第一次加载的这次运行里，旧三个插件比本插件晚加载好的：这时再搬它的配置"""
+        self._migrate_late(metadata)
         self._recheck_yield(back=metadata)
 
     @_hook("on_plugin_unloaded")
@@ -2692,7 +2736,6 @@ class FatfishAlive(Star):
             left = 0.0
         return {
             "salt": self.mask.salt_text(),
-            "shared_salt": self.mask.salt_from == "shared",
             "scrubber": self._scrub is not None,
             "debug_raw_ids": left > 0,
             "debug_raw_left_min": int(left // 60) if left > 0 else 0,

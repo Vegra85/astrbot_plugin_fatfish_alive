@@ -3,7 +3,8 @@
 """
 活人感合并后的集成端到端（原来三个插件各自的端到端在 e2e_gather.py / e2e_rhythm.py / e2e_budget.py，每个只开一个模块；这个是四个模块一起开）：
 真的 AstrBot（4.29.3）+ 这个插件 + 假 QQ 端（假 NapCat 反向 WebSocket）+ 假模型（OpenAI 兼容，按关键字回：EMPTY 空回 / THINKONLY 只有思考 / LEAK 漏思考 / BOOM 接口报错 / TONE 客服腔）
-  1 第一次装上：旁边有旧三个插件的存档和配置 → 自动接上（面板、配置都看得到），旧目录原样不动
+  1 第一次装上：旧三个插件还装着（假的，配置在它们实例上）→ 改过的配置自动搬过来（面板、配置都看得到）；
+    旁边旧插件的存档不读（v0.6.1 插件市场规则：只碰自己的目录），旧目录原样不动
   2 三个模块一起干活：接话 + 攒一攒（@ 后马上补一句并成一次）+ 「稍等」多等 + 收尾句不接 + 省 token 对账 + /活人感 指令
   3 兜底：空回补救、只有 <think> 补救、漏 <think> 去掉、开头漏了英文草稿去掉 / 整条都是草稿补调一次（v0.4.1）、接口报错不外发、
     客服腔（默认关，打开以后去掉）、兜底关掉就不管
@@ -518,18 +519,36 @@ def install_fake_peer():
     )
 
 
-def install_fake(name, cls="FakePeer"):
-    """装一个空壳插件（v0.3.0：angel_heart / reply_merge / qq_enhance），让路检测认得出"""
+def install_fake(name, cls="FakePeer", schema=None):
+    """装一个空壳插件（v0.3.0：angel_heart / reply_merge / qq_enhance），让路检测认得出。
+    schema（v0.6.1）：给了就带一份 _conf_schema.json，实例上存着 AstrBot 给它的 config（活人感只看实例上的配置，不读 data/config 的文件）"""
     hp = ROOT / "data" / "plugins" / name
     hp.mkdir(parents=True, exist_ok=True)
     (hp / "metadata.yaml").write_text(
         f"name: {name}\ndesc: e2e 测试用的假同类插件\nversion: v0.0.1\nauthor: e2e\n",
         encoding="utf-8",
     )
+    keep = "\n        self.config = config" if schema else ""
     (hp / "main.py").write_text(
-        f"from astrbot.api.star import Context, Star\n\n\nclass {cls}(Star):\n    def __init__(self, context: Context, config=None):\n        super().__init__(context)\n",
+        f"from astrbot.api.star import Context, Star\n\n\nclass {cls}(Star):\n    def __init__(self, context: Context, config=None):\n        super().__init__(context){keep}\n",
         encoding="utf-8",
     )
+    if schema:
+        (hp / "_conf_schema.json").write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+
+
+def _item(t, default):
+    return {"type": t, "default": default, "description": "e2e"}
+
+
+# （v0.6.1）假的旧三个插件：配置项跟当年的一样平铺；值在 data/config 里它们自己的配置文件里（AstrBot 加载它们时读进实例）
+OLD_FAKES = {
+    "astrbot_plugin_fatfish_gather": ("FatfishGather", {"base_sec": _item("float", 2.0), "private": _item("bool", True)}),
+    "astrbot_plugin_fatfish_rhythm": ("FatfishRhythm", {"window_sec": _item("float", 150.0), "reply_prob": _item("float", 0.3)}),
+    "astrbot_plugin_fatfish_budget": ("FatfishBudget", {"half_usd": _item("float", 0.45)}),
+}
+QQE_SCHEMA = {"debounce": {"type": "object", "description": "e2e", "items": {"enabled": _item("bool", True)}}}
+PD_BEFORE = set()  # 开跑前 data/plugin_data 下本插件目录以外的东西（测试自己摆的旧存档）
 
 
 def plugin_defaults():
@@ -700,6 +719,9 @@ def setup_root():
     (cdir / "astrbot_plugin_fatfish_budget_config.json").write_text(
         json.dumps({"half_usd": 0.8}), encoding="utf-8"
     )
+    for n, (cls, sch) in OLD_FAKES.items():  # （v0.6.1）旧三个插件还装着：活人感从它们实例上的配置搬
+        install_fake(n, cls, schema=sch)
+    PD_BEFORE.update(pg.tree(ROOT, PNAME))
 
 
 def mine_tb(text):
@@ -879,37 +901,27 @@ async def main():
             sc_lines,
         )
 
-        # ═════════ 1 第一次装：旧存档、旧配置自己接上 ═════════
-        print("\n[1 第一次装上：旧三个插件的存档和配置自己接上]")
+        # ═════════ 1 第一次装：旧配置从还装着的旧插件实例上搬；旧存档不读 ═════════
+        # （改测试：v0.6.1 插件市场规则 —— 插件只碰自己的 data/plugin_data/<插件名>/。旧三个插件的存档在它们自己的目录里、没有公开接口：
+        # 不再迁；配置只从还装着的旧插件实例上的 config 拿，不读 data/config 里的文件）
+        print("\n[1 第一次装上：旧三个插件还装着 → 改过的配置搬过来；旧存档不读]")
         code, st = await api_get(s, hdr)
         code_f, stf = await api_get(s, hdr, "state?full=1")
         al = st.get("alive") or {}
         check(
-            code == 200
-            and sorted((al.get("migrated") or {}).get("from") or [])
-            == ["budget", "gather", "rhythm"]
-            and not (al.get("migrated") or {}).get("failed"),
-            "面板：迁移了三块旧存档",
+            code == 200 and not al.get("migrated"),
+            "（v0.6.1）面板：没有迁移旧存档（旁边的旧存档不读）",
             al.get("migrated"),
         )
-        # （改测试：B1 起面板默认只给名字首字，原名只在 full=1（「显示完整号码」）时给 raw_name）
         check(
-            (st["gather"]["today"].get("merges") or 0) >= 5
-            and any(x.get("who") == "旧*" for x in st["gather"]["recent"])
-            and any(x.get("raw_name") == "旧用户甲" for x in (stf.get("gather") or {}).get("recent") or []),
-            "攒一攒：今天的数和最近合并接着旧的（面板只给「旧*」，full=1 才有原名）",
-            (st["gather"]["today"], st["gather"]["recent"][:2]),
-        )
-        check(
-            (st["rhythm"]["today"].get("follow") or 0) >= 7,
-            "群聊节奏：今天的数接着旧的",
-            st["rhythm"]["today"],
-        )
-        check(
-            any(x.get("who") == "旧*" for x in st["budget"]["recent"])
-            and any(x.get("raw_name") == "旧用户乙" for x in (stf.get("budget") or {}).get("recent") or []),
-            "省 token：最近的决定接着旧的（面板只给「旧*」，full=1 才有原名）",
-            (st["budget"]["recent"][:2], (stf.get("budget") or {}).get("recent", [])[:2]),
+            (st["gather"]["today"].get("merges") or 0) < 5
+            and not any(x.get("who") == "旧*" for x in st["gather"]["recent"])
+            and (st["rhythm"]["today"].get("follow") or 0) < 7
+            and not any(x.get("who") == "旧*" for x in st["budget"]["recent"])
+            and not any(x.get("raw_name") in ("旧用户甲", "旧用户乙")
+                        for g in ("gather", "budget") for x in (stf.get(g) or {}).get("recent") or []),
+            "攒一攒 / 群聊节奏 / 省 token 都从空的开始（旧存档里的 5 次合并、7 次接话、旧用户都不在）",
+            (st["gather"]["today"], st["rhythm"]["today"], st["budget"]["recent"][:2]),
         )
         cfg = json.loads(
             (ROOT / "data" / "config" / f"{PNAME}_config.json").read_text(
@@ -921,7 +933,7 @@ async def main():
             and cfg["gather"]["private"] is False
             and cfg["rhythm"]["window_sec"] == 150.0
             and cfg["budget"]["half_usd"] == 0.8,
-            "旧配置里改过的项搬进了新分组（攒一攒 / 群聊节奏 / 省 token）",
+            "旧配置里改过的项搬进了新分组（攒一攒 / 群聊节奏 / 省 token；从三个旧插件实例上的配置读的）",
             {g: cfg.get(g) for g in ("gather", "rhythm", "budget")},
         )
         check(
@@ -954,6 +966,11 @@ async def main():
             ).exists(),
             "旧存档的目录没动（原样留着）",
         )
+        check(
+            "把旧插件配置里改过的项搬过来了" in text or "把旧插件配置里改过的项搬过来了" in log_text(),
+            "日志说了从旧插件搬了哪些配置",
+            [x for x in log_text().splitlines() if "旧插件" in x][-3:],
+        )
         code, d = await api_post(s, hdr, {"m": "budget", "do": "full", "hours": -1})
         check(
             code == 200, "（测试用）先把省 token 的「火力全开」一直开着，才不掷骰子", d
@@ -962,6 +979,7 @@ async def main():
         # ═════════ 2 三个模块一起干活 ═════════
         print("\n[2 三个模块一起干活（同一个群里）]")
         base_merges = st["gather"]["today"]["merges"]
+        base_follow = st["rhythm"]["today"].get("follow") or 0  # （改测试：v0.6.1 起旧存档的 7 次接话不再接上，按这一刻的数比）
         said, chats, ks = await turn(qq, G1, A, "大家好", at_bot=True)
         check(
             len(said) == 1 and len(chats) == 1,
@@ -1031,7 +1049,7 @@ async def main():
         )
         check(
             st["gather"]["today"]["merges"] >= base_merges + 2
-            and st["rhythm"]["today"]["follow"] >= 8,
+            and st["rhythm"]["today"]["follow"] >= base_follow + 1,
             f"面板：攒一攒合并 {st['gather']['today']['merges']} 次、群聊节奏接话 {st['rhythm']['today']['follow']} 次",
             (st["gather"]["today"], st["rhythm"]["today"]),
         )
@@ -1363,8 +1381,8 @@ async def main():
             [x for x in text.splitlines() if "兼容" in x][-2:],
         )
         check(
-            (st["gather"]["today"].get("merges") or 0) >= 7,
-            "重启以后今天的数还在（存档接上了、没有再迁一遍）",
+            (st["gather"]["today"].get("merges") or 0) >= base_merges + 2,
+            "重启以后今天的数还在（存档接上了）",
             st["gather"]["today"],
         )
         await api_post(s, hdr, {"m": "budget", "do": "full", "hours": -1})
@@ -1446,7 +1464,7 @@ async def main():
         await stop(proc)
         install_fake("astrbot_plugin_angel_heart", "AngelHeart")
         install_fake("astrbot_plugin_reply_merge", "ReplyMerge")
-        install_fake("astrbot_plugin_qq_enhance", "QQEnhance")
+        install_fake("astrbot_plugin_qq_enhance", "QQEnhance", schema=QQE_SCHEMA)  # （v0.6.1）配置在实例上
         log.write(
             "\n===== 第二轮b：再装假的 angel_heart / reply_merge / qq_enhance =====\n"
         )
@@ -1515,6 +1533,8 @@ async def main():
             "装了 angel_heart：@ 它照常回，省 token 照样记账",
             (said, st2["budget"].get("parts")),
         )
+        # （改测试：v0.6.1 起不读 data/config 里别的插件的配置文件 —— 先只改文件：实例上还开着，照旧让路；
+        # 再像用户那样在 WebUI 里改它的配置（AstrBot 存盘、重载它）：实例上关了 → 不再让路）
         (ROOT / "data" / "config" / "astrbot_plugin_qq_enhance_config.json").write_text(
             json.dumps({"debounce": {"enabled": False}}), encoding="utf-8"
         )
@@ -1522,9 +1542,24 @@ async def main():
         code, st = await api_get(s, hdr)
         labels = [x["label"] for x in st["alive"]["yield"]["found"]]
         check(
-            "qq_enhance" not in labels and "reply_merge" in labels,
-            "qq_enhance 的消息防抖关掉（它的配置文件里）→ 不再让路",
+            "qq_enhance" in labels and "reply_merge" in labels,
+            "（v0.6.1）只改了 qq_enhance 的配置文件、它实例上的消息防抖还开着：不读那个文件，照旧让路",
             labels,
+        )
+        async with s.put(
+            f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/astrbot_plugin_qq_enhance/config",
+            headers=hdr,
+            json={"config": {"debounce": {"enabled": False}}},
+        ) as r:
+            qd = await r.json(content_type=None)
+        # 它重载时先来 on_plugin_unloaded（按名字先排除 30 秒）：等过了这 30 秒再看，不让路才是因为它实例上的配置
+        await asyncio.sleep(32)
+        code, st = await api_get(s, hdr)
+        labels = [x["label"] for x in st["alive"]["yield"]["found"]]
+        check(
+            "qq_enhance" not in labels and "reply_merge" in labels,
+            "qq_enhance 的消息防抖在 WebUI 里关掉（它实例上的配置）→ 不再让路",
+            (labels, r.status, qd),
         )
 
         text = log_text()
@@ -2153,6 +2188,14 @@ async def main():
             f"隐私守护：本插件的日志（四轮）、面板（state / doctor / spend / export，不带 full=1）、{len(CMD_SAID)} 条指令回复里"
             "没有测试用的号码和群友名字",
             bad[:8],
+        )
+        # （v0.6.1 插件市场规则：插件只写自己的 data/plugin_data/<插件名>/）
+        extra = pg.strays(ROOT, PNAME, PD_BEFORE, allowed=SIBLINGS)
+        check(
+            not extra and not (ROOT / "data" / "plugin_data" / "fatfish_common").exists()
+            and (ROOT / "data" / "plugin_data" / PNAME / "fishkit_mask_salt.txt").is_file(),
+            "跑完四轮：data/plugin_data 下除了本插件目录，没有本插件建出来的别的目录或文件（盐在本插件目录里，没有 fatfish_common）",
+            extra[:10],
         )
     finally:
         if s is not None:

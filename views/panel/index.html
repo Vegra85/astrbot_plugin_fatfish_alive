@@ -1226,7 +1226,7 @@ window.__alive = (function () {
     const ckS = ((a.checkup || {}).summary) || null;
     $("o-sc").textContent = ckS ? (ckS.error || 0) + " / " + (ckS.warn || 0) : "-";
     const m = a.migrated;
-    $("o-mig").textContent = !m ? "没有迁移记录（新装，或旁边没有旧的攒一攒 / 群聊节奏 / 省 token 存档）。" :
+    $("o-mig").textContent = !m ? "没有迁移记录（v0.6.1 起不再读旧的攒一攒 / 群聊节奏 / 省 token 存档：插件只碰自己的目录）。" :
       "首次加载时迁移过一次：" + ((m.from || []).length ? "接上了 " + m.from.map((n) => NAMES[n] || n).join("、") + " 的旧存档（旧目录原样没动）" : "旁边没有旧存档") +
       ((m.failed || []).length ? "；" + m.failed.map((n) => NAMES[n] || n).join("、") + " 的旧存档读不出来，从零开始" : "") + "。";
   }

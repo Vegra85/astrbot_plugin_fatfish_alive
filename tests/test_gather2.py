@@ -400,8 +400,8 @@ def section_a5():
           and cpt.scope_text(("gather", "rhythm", "budget")) == "攒一攒、群聊节奏、省 token 的拦截",
           "日志 / 面板的写法：只在私聊让的写「（只在私聊）」，别的照旧")
 
-    def one(st, cfg_dir=None):
-        r = cpt.detect([st], own=mine, cfg_dir=cfg_dir)
+    def one(st):
+        r = cpt.detect([st], own=mine)
         return r[0] if r else None
 
     gp = one(star("astrbot_plugin_group_chat_plus", config={"enable_private_chat": True, "private_enable_message_aggregator": True}))
@@ -427,11 +427,10 @@ def section_a5():
           and one(star("astrbot_plugin_continuous_message", config={"enable": False})) is None
           and one(star("astrbot_plugin_continuous_message", config={"basic": {"enable": True}})) is not None,
           "消息防抖动 basic.enable 关着（它实例上摊平的 enable 也认）：不让")
-    cfgd = Path(tempfile.mkdtemp(prefix="alive_g2_cfg_"))
-    (cfgd / "astrbot_plugin_debounce_config.json").write_text(json.dumps({"enabled": True, "usage_scope": "private"}), encoding="utf-8")
-    x = one(star("astrbot_plugin_debounce"), cfg_dir=cfgd)
-    check(x and cpt.yields(x, "gather", True) and not cpt.yields(x, "gather", False),
-          "插件实例上看不到配置时，读 data/config 里它的配置文件（只管私聊 → 只在私聊让）")
+    # （改测试：v0.6.1 插件市场规则 —— 只碰自己的目录：插件实例上看不到配置时不再读 data/config 里它的配置文件，按读不到算）
+    x = one(star("astrbot_plugin_debounce"))
+    check(x and cpt.yields(x, "gather", True) and cpt.yields(x, "gather", False) and "cfg_dir" not in cpt.detect.__code__.co_varnames,
+          "（v0.6.1）插件实例上看不到配置：不读 data/config 里它的配置文件，按读不到（两边都让，以前的样子）")
     check(all(k in cpt.WHY and len(cpt.WHY[k]) == 2 and all(cpt.WHY[k]) for k in cpt.KNOWN),
           "让路表每一家都写了为什么 / 去对方哪项关（B8 的单测照样过）")
 
@@ -739,14 +738,19 @@ async def section_b7():
     check("攒一攒：开（私聊让路：装了 continuous_message、private_companion；群里照常）" in st and "攒一攒（只在私聊）已让路" in st,
           "/活人感：写明「私聊让路、群里照常」「攒一攒（只在私聊）已让路」", st[:300])
     check(any("continuous_message → 攒一攒（只在私聊）" in x for x in lines_with("[兼容]")), "日志：让路那一行写明「（只在私聊）」")
-    # 读 data/config 里的配置文件（插件实例上看不到配置时）
+    # （改测试：v0.6.1 起不读 data/config 里别的插件的配置文件 —— 文件里写着只管群，插件实例上看不到配置：按读不到（两边都让）；
+    # 实例上的配置写着只管群：只在群里让）
     cfg_dir = p.data_dir.parent.parent / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     (cfg_dir / "astrbot_plugin_debounce_config.json").write_text(json.dumps({"enabled": True, "usage_scope": "group"}), encoding="utf-8")
     ctx.all = [star("astrbot_plugin_debounce", "消息防抖")]
     p._yield_at = 0
+    check(p.yield_reason("gather") == "debounce" and p.yield_reason("gather", private=True) == "debounce",
+          "（v0.6.1）消息防抖的配置文件写着只管群、实例上看不到：不读那个文件，两边都让")
+    ctx.all = [star("astrbot_plugin_debounce", "消息防抖", config={"enabled": True, "usage_scope": "group"})]
+    p._yield_at = 0
     check(p.yield_reason("gather") == "debounce" and p.yield_reason("gather", private=True) == "",
-          "消息防抖设成只管群：只在群里让（读的是 data/config 里它的配置文件）")
+          "消息防抖实例上的配置是只管群：只在群里让")
     # 装上 / 卸载：马上重算（不用等 20 秒）
     ah = star("astrbot_plugin_angel_heart", "天使之心")
     ctx.all = []

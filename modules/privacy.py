@@ -3,8 +3,10 @@
 
 日志、面板接口、指令回复、接话打分记录（inner/日期.jsonl）、兜底记下的报错原文里不出现真实群号 / QQ 号 / 群友全名 / 带号码的 UMO：
   - 群号 →「群#k3fa」、QQ 号 →「人#9c1e」（fishkit 的加盐 HMAC 编号，4 位只给人看）；存档键 / 面板 ref 用 key()（12 个字母，不撞、没有数字）
-  - 盐 9 个插件共用一份：plugin_data/fatfish_common/（fishkit 默认的文件名）；写不了退回插件自己的目录，再不行只在内存里（重启后编号会变）
-  - 平台：QQ（aiocqhttp）跟 fishkit 一样只按号码编（9 个插件的面板对得上）；别的平台的号码前面加平台名再编（同一个数在不同平台编号不一样）
+  - 盐只存在本插件自己的数据目录 plugin_data/astrbot_plugin_fatfish_alive/（fishkit 默认的文件名；v0.6.1 起，插件市场规则：插件只写自己的
+    data/plugin_data/<插件名>/）；写不了只在内存里（重启后编号会变）。同一个群在各个鱼力max 插件里编号不一样（只影响显示）。
+    老版本放在 plugin_data/fatfish_common/ 的那份盐不读、不删、不迁移
+  - 平台：QQ（aiocqhttp）跟 fishkit 一样只按号码编；别的平台的号码前面加平台名再编（同一个数在不同平台编号不一样）
   - 名字只留第一个字加「*」；原话预览先把 5 位以上的数字换成「#」再截（日志 20 字 / 面板 60 字）
   - 面板 JSON：默认只给编号、ref、名字首字；full=1 时同一条里加 raw_id / raw_name（同一条里既有群又有人时，群的原号在 raw_gid）
   - 排障显示原号（alive.debug_raw_ids，30 分钟自动失效）开着时：日志里编号后面带上原号（.log 这一份），面板照样打码
@@ -13,11 +15,9 @@ core/ 不引这个文件，也不引 fishkit：core 要打码的由调用方传�
 
 import inspect
 import re
-from pathlib import Path
 
 from .. import fishkit as fk
 
-SALT_DIR = "fatfish_common"  # 9 个插件共用的盐放在 plugin_data/ 下的这个目录（统一做法一.2）
 QQ_PLATFORMS = ("", "aiocqhttp")  # 这些平台的号码直接编（跟 fishkit 默认一样）；别的平台加前缀
 MAX_PLATFORMS = 50
 _WS = re.compile(r"\s+")
@@ -52,7 +52,7 @@ _SECRETS = (
 
 
 def _salt_file():
-    """共用盐的文件名：用 fishkit 的默认（9 个插件一样；fishkit 没定成常量，从它的参数默认值里读）"""
+    """盐的文件名：用 fishkit 的默认（fishkit 没定成常量，从它的参数默认值里读）"""
     try:
         return str(inspect.signature(fk.Masker.from_dir).parameters["filename"].default)
     except Exception:  # noqa: BLE001
@@ -113,26 +113,16 @@ class Privacy:
 
     @classmethod
     def from_dir(cls, data_dir, raw=None):
-        """盐：先用 plugin_data/fatfish_common/ 里共用的（没有就建），写不了退回插件自己目录，再不行只在内存里"""
-        shared = Path(data_dir).parent / SALT_DIR if data_dir else None
+        """盐：只读 / 建本插件数据目录里的那份（v0.6.1 起不再碰 plugin_data/fatfish_common/）；写不了只在内存里"""
         try:
-            m = fk.Masker.from_dir(data_dir, shared_dir=shared)
+            m = fk.Masker.from_dir(data_dir) if data_dir else fk.Masker(None)
         except Exception:  # noqa: BLE001  打码不能连累插件加载
             m = fk.Masker(None)
-        p = cls(m, raw)
-        if not m.ephemeral and shared is not None:
-            try:
-                s = (shared / SALT_FILE).read_text(encoding="utf-8").strip()
-                p.salt_from = "shared" if s.encode("utf-8") == m.salt else "own"
-                p.log.salt_from = p.salt_from
-            except Exception:  # noqa: BLE001  读不到共用的：那就是插件自己的
-                pass
-        return p
+        return cls(m, raw)
 
     def salt_text(self):
         return {
-            "shared": f"共用（plugin_data/{SALT_DIR}）",
-            "own": "插件自己的（共用的那份没用上：跟别的鱼力max 插件编号对不上）",
+            "own": f"存在本插件的数据目录里（{SALT_FILE}）；同一个群在各个鱼力max 插件里编号不一样",
             "memory": "只在内存里（数据目录写不了：重启后编号会变）",
         }.get(self.salt_from, self.salt_from)
 

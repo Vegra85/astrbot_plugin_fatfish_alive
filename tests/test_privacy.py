@@ -135,18 +135,37 @@ print("[1 打码：编号格式、同号同码、不同平台不同码、key、�
 pd = TMP / "data" / "plugin_data"
 pm = Privacy.from_dir(pd / "astrbot_plugin_fatfish_alive")
 pm2 = Privacy.from_dir(pd / "astrbot_plugin_fatfish_other")
-salt = pd / privacy.SALT_DIR / privacy.SALT_FILE
-check(salt.is_file() and pm.salt_from == "shared" and pm2.salt_from == "shared",
-      "盐放在 plugin_data/fatfish_common/（fishkit 默认的文件名），两个插件共用一份", (salt, pm.salt_from))
+# （改测试：v0.6.1 插件市场规则 —— 插件只写自己的 data/plugin_data/<插件名>/：盐不再放 plugin_data/fatfish_common/、9 个插件不再共用）
+salt = pd / "astrbot_plugin_fatfish_alive" / privacy.SALT_FILE
+check(salt.is_file() and (pd / "astrbot_plugin_fatfish_other" / privacy.SALT_FILE).is_file()
+      and pm.salt_from == "own" and pm2.salt_from == "own"
+      and sorted(x.name for x in pd.iterdir()) == ["astrbot_plugin_fatfish_alive", "astrbot_plugin_fatfish_other"],
+      "（v0.6.1）盐放在各插件自己的数据目录（fishkit 默认的文件名）：plugin_data 下除了这两个目录什么也没建（没有 fatfish_common）",
+      (salt, pm.salt_from, sorted(x.name for x in pd.iterdir())))
+check(not hasattr(privacy, "SALT_DIR") and "本插件的数据目录" in pm.salt_text() and "编号不一样" in pm.salt_text()
+      and "共用" not in pm.salt_text(),
+      "（v0.6.1）面板 / 导出里盐的说法：存在本插件的数据目录，同一个群在各插件里编号不一样", pm.salt_text())
+pdo = TMP / "old" / "data" / "plugin_data"
+(pdo / "fatfish_common").mkdir(parents=True)
+(pdo / "fatfish_common" / privacy.SALT_FILE).write_text("f" * 32, encoding="utf-8")
+pmo = Privacy.from_dir(pdo / "astrbot_plugin_fatfish_alive")
+check(pmo.salt_from == "own" and pmo.m.salt != b"f" * 32 and pmo.gid(G1) != fk.Masker("f" * 32).gid(G1)
+      and (pdo / "fatfish_common" / privacy.SALT_FILE).read_text(encoding="utf-8") == "f" * 32
+      and sorted(x.name for x in (pdo / "fatfish_common").iterdir()) == [privacy.SALT_FILE]
+      and (pdo / "astrbot_plugin_fatfish_alive" / privacy.SALT_FILE).is_file(),
+      "（v0.6.1）老版本留下的 plugin_data/fatfish_common/ 那份盐：不读（编号换一套）、不删、不改，新盐建在本插件目录",
+      (pmo.salt_from, sorted(x.name for x in (pdo / "fatfish_common").iterdir())))
+check(Privacy.from_dir(pd / "astrbot_plugin_fatfish_alive").gid(G1) == pm.gid(G1),
+      "同一个目录再读一次：还是那份盐（重启后编号不变）")
 check(re.fullmatch(r"群#[a-z2-7]{4}", pm.gid(G1)) and re.fullmatch(r"人#[a-z2-7]{4}", pm.uid(U1)),
       "显示码：群#xxxx / 人#xxxx（4 位 base32 小写）", (pm.gid(G1), pm.uid(U1)))
-check(pm.gid(G1) == pm.gid(G1) == pm2.gid(G1) and pm.uid(U1) == pm2.uid(U1),
-      "同号同码（同一个插件两次、两个插件之间都一样）")
+check(pm.gid(G1) == pm.gid(G1) and pm.uid(U1) == pm.uid(U1) and pm.gid(G1) != pm2.gid(G1) and pm.uid(U1) != pm2.uid(U1),
+      "同号同码（同一个插件里）；（v0.6.1）两个插件各用各的盐，编号不一样")
 check(pm.gid(G1) != pm.gid(G2) and pm.uid(U1) != pm.uid(U2) and pm.gid(G1) != pm.uid(G1),
       "不同的号不同码；群和人分开编（同一个数不撞）")
 check(pm.gid(G1, "aiocqhttp") == pm.gid(G1) == pm.m.gid(G1) and pm.gid(G1, "telegram") != pm.gid(G1)
       and pm.uid(U1, "discord") != pm.uid(U1),
-      "不同平台不同码：QQ（aiocqhttp）跟 fishkit 默认一样（9 个插件对得上），别的平台加平台名再编",
+      "不同平台不同码：QQ（aiocqhttp）跟 fishkit 默认一样，别的平台加平台名再编",
       (pm.gid(G1), pm.gid(G1, "telegram")))
 k = pm.key("u", U1)
 check(re.fullmatch(r"u:[a-z]{12}", k) and not re.search(r"\d", k) and pm.gref(G1).startswith("g:"),
@@ -335,11 +354,13 @@ async def flow():
     alog.setLevel(logging.DEBUG)
     ctx = FakeCtx()
     p = main.FatfishAlive(ctx, json.loads(json.dumps(CONFIG)))
-    pm = p.mask  # 插件自己的那一份（盐在 ASTRBOT_ROOT 的 plugin_data/fatfish_common/）
+    pm = p.mask  # 插件自己的那一份（v0.6.1 起盐在 ASTRBOT_ROOT 的 plugin_data/astrbot_plugin_fatfish_alive/）
     try:
         await p.initialize()
-        check(p._scrub is not None and p.mask.salt_from in ("shared", "own"),
-              "插件加载：日志兜底装上了，盐读到了", (p._scrub, p.mask.salt_from))
+        check(p._scrub is not None and p.mask.salt_from == "own" and (p.data_dir / privacy.SALT_FILE).is_file()
+              and not (p.data_dir.parent / "fatfish_common").exists(),
+              "插件加载：日志兜底装上了，盐读到了（v0.6.1：在本插件的数据目录里，没建 fatfish_common）",
+              (p._scrub, p.mask.salt_from, p.data_dir))
         now = time.time()
         rm = p.rhythm
         # 机器人刚在群 1 说过话（接话窗口里、在线聊着）
@@ -487,8 +508,9 @@ async def flow():
         sd = [x for x in sf["send"]["recent"] if x.get("raw_name") == "阿木木"]
         check(sd and sd[0].get("raw_id") == U1 and sd[0].get("raw_gid") == G1, "full=1：发消息的叫停多出 raw_id / raw_name", sd[:1])
         check(sf["alive"]["full"] is True and snap["alive"]["full"] is False, "state 里写着这一份是不是带了原号")
-        check(snap["alive"]["privacy"]["scrubber"] is True and "共用" in snap["alive"]["privacy"]["salt"],
-              "面板总览带着打码的情况（盐用的哪一份、日志兜底装上没有）", snap["alive"]["privacy"])
+        check(snap["alive"]["privacy"]["scrubber"] is True and "本插件的数据目录" in snap["alive"]["privacy"]["salt"]
+              and "shared_salt" not in snap["alive"]["privacy"],
+              "面板总览带着打码的情况（盐在哪、日志兜底装上没有；v0.6.1 起没有「共用盐」这一说）", snap["alive"]["privacy"])
 
         # ── 面板 action：ref / 老 gk / reveal ──
         rm.rh.spoke(GK1, True, time.time())
@@ -636,9 +658,9 @@ check("fk.install_log_scrubber(" in ms.split("def _install_scrubber", 1)[-1][:80
       and "self._scrub = self._install_scrubber()" in ms.split("async def initialize(self):", 1)[-1].split("\n    def ", 1)[0]
       and "fk.remove_log_scrubber(" in ms.split("async def terminate(self):", 1)[-1].split("\n    def ", 1)[0],
       "日志兜底：initialize 里装、terminate 里摘")
-check("Masker.from_dir(data_dir, shared_dir=shared)" in (d / "modules" / "privacy.py").read_text(encoding="utf-8")
-      and 'SALT_DIR = "fatfish_common"' in (d / "modules" / "privacy.py").read_text(encoding="utf-8"),
-      "盐：fk.Masker.from_dir(数据目录, shared_dir=plugin_data/fatfish_common)")
+_pv = (d / "modules" / "privacy.py").read_text(encoding="utf-8")
+check("fk.Masker.from_dir(data_dir)" in _pv and "shared_dir" not in _pv and "SALT_DIR" not in _pv and ".parent" not in _pv,
+      "（v0.6.1）盐：fk.Masker.from_dir(本插件数据目录)，不传 shared_dir、不往上一层找")
 core_imp = [f.name for f in (d / "core").glob("*.py")
             if re.search(r"^\s*(from|import)\s+(\.\.|\S*fishkit|\S*modules)", f.read_text(encoding="utf-8"), re.M)]
 check(not core_imp, "core/*.py 不引 fishkit、不引 modules（core 要打码的由调用方传参）", core_imp)

@@ -12,7 +12,7 @@ AstrBot 开着「群聊消息记录注入上下文」（README 建议开的）
   C 别人 @ 别人 / 引用别人 → 不抢话
   D 同一个人不 @ 连着接到 2 轮 → 停；@ 一下重新算
   E 分数在中间 → 让模型判断（假模型回「是」→ 接；回「不是」→ 不接）
-  F 别人家的 AI（在认 AI 插件的 state.json 里）→ 不接
+  F 别人家的 AI（装了假的认 AI，问它的公开方法 is_bot；v0.6.1 起不读它目录里的 state.json）→ 不接
   G 别的插件发的话（/e2eping 的回复）也记下：有人接着它说 → 接话；「会话管理」里关掉本插件的群：不接、不进在线
   H 面板接口：状态、群的状态、今天的数、最近的判断；没登录读不到；面板页认得出；面板里让一个群回观望
 第二段（WebUI 改配置 → 插件热重载；挑着接的概率 = 0、只在 3 个群里用、判断超时 3 秒）：别人随便聊 → 不接；接话照样接；
@@ -99,6 +99,7 @@ def free_port():
 
 LLM_PORT, WS_PORT, DASH_PORT = free_port(), free_port(), free_port()
 ROOT = Path(tempfile.mkdtemp(prefix="astrbot-e2e-rhythm-"))
+PD_BEFORE = set()  # 开跑前 data/plugin_data 下本插件目录以外的东西
 KIND_LOG = ROOT / "kinds.jsonl"
 SECRET = "e2e-secret-" + "abcdef" * 6  # 不写 6 位以上的连续数字（统一做法五.2）
 chat_calls, judge_calls, line_calls = [], [], []
@@ -525,25 +526,25 @@ def setup_root():
     pc.write_text(
         json.dumps(conf(PHASE1), ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    # 认 AI 插件存的名单（这次没装那个插件：这个插件就读它的 state.json）
-    ai = ROOT / "data" / "plugin_data" / "astrbot_plugin_fatfish_aiguard"
+    # （改测试：v0.6.1 插件市场规则 —— 插件只碰自己的目录：不再读认 AI 目录里的 state.json，只问它的公开方法 is_bot。
+    # 这里装一个假的认 AI：只有 is_bot，认得 AI 这一个号）
+    ai = ROOT / "data" / "plugins" / "astrbot_plugin_fatfish_aiguard"
     ai.mkdir(parents=True, exist_ok=True)
-    (ai / "state.json").write_text(
-        json.dumps(
-            {
-                "bots": {
-                    str(AI): {
-                        "name": "隔壁的机器人",
-                        "why": "测试",
-                        "t": int(time.time()),
-                    }
-                },
-                "humans": {},
-            },
-            ensure_ascii=False,
-        ),
+    (ai / "metadata.yaml").write_text(
+        "name: astrbot_plugin_fatfish_aiguard\ndesc: e2e 测试用的假认 AI（只有 is_bot）\nversion: v0.0.1\nauthor: e2e\n",
         encoding="utf-8",
     )
+    (ai / "main.py").write_text(
+        "from astrbot.api.star import Context, Star\n\n"
+        f"BOTS = {{{str(AI)!r}}}\n\n\n"
+        "class FakeAiguard(Star):\n"
+        "    def __init__(self, context: Context, config=None):\n"
+        "        super().__init__(context)\n\n"
+        "    def is_bot(self, uid):\n"
+        "        return str(uid) in BOTS\n",
+        encoding="utf-8",
+    )
+    PD_BEFORE.update(pg.tree(ROOT, PNAME))
 
 
 def log_text():
@@ -866,7 +867,7 @@ async def main():
         ok, _, ks = await turn(qq, G2, AI, "你说的不对吧？", expect=False)
         check(
             not ok and not ks and "是别人家的 AI" in log_text(),
-            "没 @：不接话、不挑着接（读的认 AI 插件的 state.json）",
+            "没 @：不接话、不挑着接（问的认 AI 插件的公开方法 is_bot）",
             ks,
         )
 
@@ -1496,6 +1497,14 @@ async def main():
             (files, rows[:2]),
         )
 
+        # （v0.6.1 插件市场规则：插件只写自己的 data/plugin_data/<插件名>/）
+        extra = pg.strays(ROOT, PNAME, PD_BEFORE)
+        check(
+            not extra and not (ROOT / "data" / "plugin_data" / "fatfish_common").exists()
+            and (ROOT / "data" / "plugin_data" / PNAME / "fishkit_mask_salt.txt").is_file(),
+            "跑完：data/plugin_data 下除了本插件目录，没有本插件建出来的别的目录或文件（盐在本插件目录里，没有 fatfish_common）",
+            extra[:10],
+        )
         text = log_text()
         check(
             "[接话打分]" in text and "→ 接（" in text and "→ 不接（" in text,

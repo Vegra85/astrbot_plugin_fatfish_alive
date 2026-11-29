@@ -4,13 +4,15 @@
 文件名故意不以 e2e / test 开头：「跑全部 tests/e2e*.py」「跑全部 tests/test_*.py」时不会把它当成一个测试。
 e2e 脚本从插件目录跑（python tests/e2e_xxx.py），tests/ 在 sys.path 第一位，直接 import privacy_guard。
 
-- masker(root, plugin_src)：读这次临时 AstrBot 里 9 个插件共用的盐，按 fishkit.Masker 的同一个算法算编号：
+- masker(root, plugin_src)：读这次临时 AstrBot 里本插件数据目录里的盐（v0.6.1 起盐只存在这里），按 fishkit.Masker 的同一个算法算编号：
   m.gid(7001) → 「群#xxxx」、m.uid(30001) → 「人#xxxx」：断言里比编号，不读原号。
   不 import fishkit：它一加载就 import astrbot.api，在当前目录（e2e 从插件目录跑）建 data/。算法要是跟 fishkit 对不上，
   e2e 里比编号的那几条马上就会没过（不会悄悄放过）。
 - plugin_log(text, pname)：AstrBot 日志里本插件 logger 打的那几条（连同下面的续行，比如堆栈）。
   AstrBot 自己的 [Core] 日志会原样打「老王/30001: …」，那不归插件管，不扫。
 - leaks(sources, nums, words)：每个来源（名字 → 文字）里搜测试用过的号码（前后不挨着数字、前面不是小数点）和名字 → 命中的列表。
+- tree(root, pname) / strays(root, pname, before, allowed)：（v0.6.1 插件市场规则：插件只写自己的 data/plugin_data/<插件名>/）
+  开跑前记一份 data/plugin_data 下本插件目录以外的东西，跑完再比：多出来的（不在一起装的别的插件自己的目录里）就是本插件建到外面去的。
 """
 
 import hashlib
@@ -58,16 +60,35 @@ def _salt_name(plugin_src):
 
 
 def masker(root, plugin_src, pname=None):
-    """临时 AstrBot 里插件用的那份盐 → Codes（先找 9 个插件共用的 plugin_data/fatfish_common，再找插件自己的数据目录）"""
+    """临时 AstrBot 里插件用的那份盐 → Codes（v0.6.1 起只在插件自己的数据目录里找：plugin_data/<插件名>/）"""
     fn = _salt_name(plugin_src)
-    pd = Path(root) / "data" / "plugin_data"
-    for d in (pd / "fatfish_common", pd / (pname or Path(plugin_src).name)):
-        p = d / fn
-        if p.is_file():
-            s = p.read_text(encoding="utf-8").strip()
-            if len(s) >= 16:
-                return Codes(s)
+    p = Path(root) / "data" / "plugin_data" / (pname or Path(plugin_src).name) / fn
+    if p.is_file():
+        s = p.read_text(encoding="utf-8").strip()
+        if len(s) >= 16:
+            return Codes(s)
     raise RuntimeError(f"找不到盐文件 {fn}（插件还没加载？）")
+
+
+def tree(root, pname):
+    """data/plugin_data 下本插件目录以外的所有文件和目录（相对路径，/ 分隔）"""
+    pd = Path(root) / "data" / "plugin_data"
+    out = set()
+    try:
+        for x in pd.rglob("*"):
+            rel = x.relative_to(pd).as_posix()
+            if rel.split("/", 1)[0] != pname:
+                out.add(rel)
+    except OSError:
+        pass
+    return out
+
+
+def strays(root, pname, before=(), allowed=()):
+    """跑完以后 data/plugin_data 下多出来的、本插件目录以外的东西 → 排好序的列表（空 = 干净）。
+    before：开跑前 tree() 记的（测试自己摆的旧存档）；allowed：一起装的别的插件的目录名（它们自己建的不算）"""
+    ok = set(allowed or ())
+    return sorted(x for x in tree(root, pname) - set(before or ()) if x.split("/", 1)[0] not in ok)
 
 
 def plugin_log(text, pname):

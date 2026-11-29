@@ -11,6 +11,8 @@
     要是我们在调模型之前把它放行的那条拦下，它那边要等 300 秒兜底才恢复
   - reply_merge（思维链式消息防抖）：只让攒一攒（它也在合并连发的几条）
   - qq_enhance（QQ 能力增强）：只在它的「消息防抖」开着时让攒一攒（它默认开着）
+（v0.6.1）对方的配置只看插件实例上的 config（AstrBot 给它的那份），不再去读 data/config 里它的配置文件（插件市场规则：
+只碰自己的目录）；实例上看不到（没存成 self.config）就按「读不到」处理，跟它的默认值一样
 （B8）群聊节奏里新加的两小块也能单独让路（SUBS：强制开跟群聊节奏一起看「强制开群聊节奏」）：
   - poke 回戳：qqmind 自己接戳一戳（回一句 + 按好感回戳），一起装会双回戳
   - repeat 跟复读：作者自己的「大肥鱼 · 幽默」（fatfish_humor，复读跟风开着时；它是 fatfish_ 自家插件，只有它不按「自家不算」跳过）、
@@ -33,9 +35,7 @@
   - cost_control（Token 成本控制）、token_controller（Token 流量控制）本来就按会话 / 用户 / 群管额度：装着时我们的两个每日上限让给它们，
     账照记；回复意愿的曲线、有人找它一定回这些照旧（那是活人感自己的节奏，不是额度）"""
 
-import json
 import re
-from pathlib import Path
 
 ALL = ("gather", "rhythm")
 SUBS = {"poke": "rhythm", "repeat": "rhythm"}  # （B8）群聊节奏里能单独让路的小块 → 强制开看哪个模块的开关
@@ -159,8 +159,8 @@ def _names(star):
     return [getattr(star, a, None) for a in ("name", "root_dir_name", "display_name")]
 
 
-def _section_on(star, cfg_dir=None, section="debounce"):
-    """别的插件配置里某一组的 enabled 开没开：先看插件实例上的配置，再看 data/config 里它的配置文件；都看不到当成开着（它们的默认值）"""
+def _section_on(star, section="debounce"):
+    """别的插件配置里某一组的 enabled 开没开：只看插件实例上的配置（v0.6.1 起不读 data/config 里的文件）；看不到当成开着（它们的默认值）"""
     cfg = getattr(getattr(star, "star_cls", None), "config", None)
     try:
         d = cfg.get(section) if hasattr(cfg, "get") else None
@@ -168,45 +168,22 @@ def _section_on(star, cfg_dir=None, section="debounce"):
             return bool(d.get("enabled"))
     except Exception:  # noqa: BLE001  看不到就当默认
         pass
-    if cfg_dir:
-        for n in {getattr(star, "root_dir_name", None), getattr(star, "name", None)} - {
-            None,
-            "",
-        }:
-            p = Path(cfg_dir) / f"{n}_config.json"
-            try:
-                d = (json.loads(p.read_text(encoding="utf-8-sig")) or {}).get(
-                    section
-                )
-            except (OSError, ValueError, AttributeError):
-                continue
-            if isinstance(d, dict) and "enabled" in d:
-                return bool(d.get("enabled"))
     return True
 
 
-def _debounce_on(star, cfg_dir=None):
+def _debounce_on(star):
     """qq_enhance 的「消息防抖」开没开（看不到当成开着：它的默认值）"""
-    return _section_on(star, cfg_dir, "debounce")
+    return _section_on(star, "debounce")
 
 
-def _conf(star, cfg_dir=None):
-    """（B9）别的插件的整份配置 → dict：先看插件实例上的 config，再看 data/config 里它的配置文件；都拿不到 → None（按「读不到」处理）"""
+def _conf(star):
+    """（B9）别的插件的整份配置 → dict：只看插件实例上的 config（v0.6.1 起不读 data/config 里的文件）；拿不到 → None（按「读不到」处理）"""
     cfg = getattr(getattr(star, "star_cls", None), "config", None)
     try:
         if isinstance(cfg, dict) or (cfg is not None and hasattr(cfg, "keys") and hasattr(cfg, "get")):
             return dict(cfg)
-    except Exception:  # noqa: BLE001  看不到就去读文件
+    except Exception:  # noqa: BLE001  看不到就按读不到
         pass
-    if cfg_dir:
-        for n in {getattr(star, "root_dir_name", None), getattr(star, "name", None)} - {None, ""}:
-            p = Path(cfg_dir) / f"{n}_config.json"
-            try:
-                d = json.loads(p.read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError):
-                continue
-            if isinstance(d, dict):
-                return d
     return None
 
 
@@ -322,10 +299,11 @@ def rows():
     return out
 
 
-def detect(stars, extra=(), own="", cfg_dir=None):
+def detect(stars, extra=(), own=""):
     """stars：get_all_stars() 的结果。→ [(标签, 插件名, 让路的模块, 每一块在哪让)]，每个插件最多报一次。
     第三项是 KNOWN 那一行写的模块（照旧）；第四项 {模块: all / group / private} 是读过对方配置以后实际在哪让（含它另一边自带的那块），
-    判断让不让用 yields() / where_of()。extra：配置里另外填的关键字（攒一攒和群聊节奏都让路，两边都让）"""
+    判断让不让用 yields() / where_of()。extra：配置里另外填的关键字（攒一攒和群聊节奏都让路，两边都让）。
+    对方的配置只看插件实例上的 config（v0.6.1 起不读 data/config 里的文件）"""
     keys = dict(KNOWN)
     for x in extra or ():
         n = norm(x)
@@ -346,11 +324,11 @@ def detect(stars, extra=(), own="", cfg_dir=None):
             if family and label not in FAMILY_OK:
                 continue
             if any(n in blob for n in needles):
-                if label == "qq_enhance" and not _debounce_on(st, cfg_dir):
+                if label == "qq_enhance" and not _debounce_on(st):
                     break  # 它的消息防抖关着：不冲突
-                if label == "fatfish_humor" and not _section_on(st, cfg_dir, "repeat"):
+                if label == "fatfish_humor" and not _section_on(st, "repeat"):
                     break  # （B8）它的复读跟风关着：不冲突
-                conf = _conf(st, cfg_dir) if label in READS else None
+                conf = _conf(st) if label in READS else None
                 if _skip(label, conf):
                     break  # （B9）消息防抖关着 / 消息防抖动关着：不冲突
                 shown = names[0]
@@ -361,5 +339,5 @@ def detect(stars, extra=(), own="", cfg_dir=None):
     return found
 
 
-# （B9）要读对方配置才知道在哪让 / 开没开的几家（别的照表，不去读文件）
+# （B9）要看对方配置才知道在哪让 / 开没开的几家（别的照表）
 READS = {"group_chat_plus", "SpectreCore", "debounce", "reply_merge", "continuous_message"}
