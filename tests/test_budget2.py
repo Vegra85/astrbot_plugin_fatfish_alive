@@ -393,10 +393,11 @@ b = Budget(day_of=UTCDAY)
 b.record(100, 0, 10, TUE_OFF, model="fake-model", api_base="https://api.example.com/v1")
 ids = {a["id"]: a for a in b.advice(TUE_OFF + 1)}
 un = ids.get("budget.unpriced") or {}
-check(un and "fake-model" in un["now"] and un["ref"] == "plugin:budget.model_prices" and "按模型的价格" in un["where"]
-      and un["status"] == "warn" and un["scope"] == "global", "有模型没定价：报一条（说了哪个模型、去哪填）", un)
+# （v0.7.0 统一做法十.3）价格几项不在配置页显示了：这两条只提示（不亮状态条），不再指去配置页
+check(un and "fake-model" in un["now"] and not un["ref"] and not un["where"] and "DeepSeek" in un["title"]
+      and un["status"] == "info" and un["scope"] == "global", "有模型没定价：提示一条（说了哪个模型、花费按 DeepSeek 的价估算）", un)
 pk = ids.get("budget.peak_unused") or {}
-check(pk and pk["ref"] == "plugin:budget.peak_enable" and "DeepSeek 官方接口" in pk["title"], "峰谷价开着、最近没走 DeepSeek 官方接口：建议关掉", pk)
+check(pk and pk["status"] == "info" and not pk["ref"] and "DeepSeek 官方接口" in pk["title"], "峰谷价开着、最近没走 DeepSeek 官方接口：提示一条", pk)
 check(all(set(a) >= {"id", "group", "status", "title", "now", "why", "fix", "where", "ref", "scope"} for a in b.advice(TUE_OFF + 1)),
       "每一条都是统一做法三.2 的结构（体检直接用）")
 b.record(100, 0, 10, TUE_OFF + 2, model="deepseek-chat", api_base="https://api.deepseek.com/v1")
@@ -409,7 +410,7 @@ b3_.record(100, 0, 10, TUE_OFF, model="fake-model", api_base="https://api.exampl
 check("budget.unpriced" not in {a["id"] for a in b3_.advice(TUE_OFF + 1)}, "三个价你改过：当你按自己的模型填过了，不报没定价")
 mr = b.report(TUE_OFF + 3)["models"]
 fm = [x for x in mr if x["model"] == "fake-model"]
-check(fm and fm[0]["src"] == "fallback" and fm[0]["api"] == "other" and fm[0]["src_text"] == "没定价，按兜底价"
+check(fm and fm[0]["src"] == "fallback" and fm[0]["api"] == "other" and fm[0]["src_text"] == "没定价，按默认价（DeepSeek）"
       and [x for x in mr if x["model"] == "deepseek-chat"][0]["api"] == "deepseek",
       "面板 / 指令：最近 24 小时用到的模型、按什么价算的、走的哪种接口", mr)
 
@@ -912,7 +913,7 @@ async def flow():
     p._yield_at = 0.0
     check(p.yield_reason("budget_cap") and not p.yield_reason("budget"), "装了 token_controller 也让（只让上限这一块）")
     sline = p.status_text()
-    check("省 token 的按群 / 按人每日上限已让路" in sline, "/活人感 里写了让了哪一块", [x for x in sline.split("\n") if "让路" in x])
+    check("省 token 的按群 / 按人每日上限停用了（交给它）" in sline, "/活人感 里写了停用了哪一块", [x for x in sline.split("\n") if "停用" in x])
     await p.terminate()
 
     # ═══════════════ B8 /省token ═══════════════
@@ -1009,8 +1010,9 @@ async def flow():
     check(set(rep) >= {"days", "purposes", "self_today", "month", "hit", "models", "price", "top", "caps", "advice", "req_today"},
           "面板拿得到：按天 / 用途 / 活人感自己 / 本月 / 命中率 / 模型 / 价表说明 / 按群按人 / 上限 / 建议", sorted(rep))
     html = (d / "views" / "panel" / "index.html").read_text(encoding="utf-8")
-    check(all(x in html for x in ('id="b-more"', "renderMore", "cur.symbol", 'cap: "超了每日上限"', "次调用")),
-          "面板：多了「钱花在哪 · 按天 · 缓存命中 · 按群按人」那一块，金额按显示货币，最近的决定认得 cap")
+    # （v0.7.0 统一做法十.2）面板换成共用外壳：「省 token」折叠块里照旧有这几样
+    check(all(x in html for x in ("renderBudget", "今天的钱花在哪", "缓存命中率", "花得最多的群", "d.currency", 'cap: "超了每日上限"', "次调用")),
+          "面板：「省 token」折叠块里有钱花在哪 · 按天 · 缓存命中 · 按群按人，金额按显示货币，最近的决定认得 cap")
     await p.terminate()
 
 

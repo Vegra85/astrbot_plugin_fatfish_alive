@@ -742,7 +742,7 @@ async def flow():
             raw[f.name] = True
     check(not raw, "modules/ 里除了账本，没有直接调 context.llm_generate / decision 的（每处自调都进账本）", raw)
     rm = (d / "modules" / "rhythm_mod.py").read_text(encoding="utf-8")
-    line_src = rm.split("async def _line(", 1)[-1].split("\n    async def ", 1)[0]
+    line_src = rm.split("async def _line_scoped(", 1)[-1].split("\n    async def ", 1)[0]  # （v0.7.0）_line 包了一层临时档位
     check("q = self.host.quiet_now(now)" in line_src and line_src.find("quiet_now") < line_src.find("llm_generate")
           and line_src.find("blocked(") < line_src.find("llm_generate"),
           "_line：先看免打扰、再看今天说够没有，才调模型")

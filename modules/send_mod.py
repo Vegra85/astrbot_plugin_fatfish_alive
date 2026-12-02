@@ -1440,13 +1440,16 @@ class SendMod:
         prov = cfg.get("provider_settings") or {}
         seg_on = _on((ps.get("segmented_reply") or {}).get("enable"))
         h = self.host
-        block, block_fix = "", ""
+        # （v0.7.0 统一做法十一.1）每个原因带上 ref：体检那一条的「去改」指着真要改的那一项（总开关 / 这一块的开关 / 强制开 / 不走流式），
+        # 不再一律指「分段和引用」自己
+        FORCE = "要用活人感的：打开「强制开：分段和引用（打字节奏 / 刹车 / 分段）不停用」"
+        block, block_fix, block_ref = "", "", ""
         if not h.alive_on():
-            block, block_fix = "总开关关着", "打开最上面的「开启 鱼力max · 活人感」"
+            block, block_fix, block_ref = "总开关关着", "打开「开启 鱼力max · 活人感」", "plugin:alive.enabled"
         elif not self.conf("enable"):
-            block, block_fix = "「开启发消息这一块」关着", "打开「开启发消息这一块」"
+            block, block_fix, block_ref = "「开启发消息这一块」关着", "打开「开启发消息这一块」", "plugin:send.enable"
         elif h.yield_reason("send"):
-            block, block_fix = f"装了 {h.yield_reason('send')}，整块让给它", "要用活人感的：配置 → 兼容 →「强制开：发消息…不让路」"
+            block, block_fix, block_ref = f"装了 {h.yield_reason('send')}，整块交给它", FORCE, "plugin:compat.force_send"
         if not block:
             try:
                 streams = fk.streaming_on(prov) and not (h.no_stream_on() and not getattr(h, "_ns_broken", False))
@@ -1454,33 +1457,39 @@ class SendMod:
                 streams = False
             if streams:
                 block = "流式输出开着：边生成边发，发消息管不到"
-                block_fix = "打开兜底的「活人感管的几轮不走流式」，或者关掉 AstrBot 的「流式输出」"
+                block_fix = "打开「活人感管的几轮不走流式」（或者关掉 AstrBot 的「流式输出」）"
+                block_ref = "plugin:guard.no_stream"
         rows = []
 
-        def add(key, name, on, why="", fix=""):
+        def add(key, name, on, why="", fix="", yielded=False, ref=""):
+            # yielded（v0.7.0 十.1）：没在管只因为自动交给了 AstrBot / 同类插件（体检按提示算）
+            yielded = bool(on) and not block and bool(why) and bool(yielded)
             why = (block or why) if on else ""
             rows.append({"key": key, "name": name, "on": bool(on), "live": bool(on) and not why, "why": why,
-                         "fix": (block_fix if block else fix) if why else "", "ref": f"plugin:send.{key}"})
+                         "fix": (block_fix if block else fix) if why else "",
+                         "ref": (block_ref if block else (ref or f"plugin:send.{key}")) if why else f"plugin:send.{key}",
+                         "yielded": yielded})
 
         y_split, y_pace, y_stop = h.yield_reason("send_split"), h.yield_reason("send_pace"), h.yield_reason("send_stop")
         split_on = bool(self.conf("self_split"))
-        split_why = (f"装了 {y_split}，让它分" if y_split
-                     else "AstrBot 的「分段回复」开着（活人感让着它）" if seg_on else "")
+        split_why = (f"装了 {y_split}，交给它分" if y_split
+                     else "AstrBot 的「分段回复」开着（两个二选一，活人感自动停用自己的）" if seg_on else "")
         add("self_split", "自己分段", split_on, split_why,
-            "关掉 AstrBot 的「分段回复」（AstrBot 配置 → 扩展功能 → 分段回复），交给活人感切" if seg_on and not y_split
-            else "要用活人感的：配置 → 兼容 →「强制开：发消息…不让路」")
+            "想用活人感的：关掉 AstrBot 的「分段回复」；用 AstrBot 的就不用管" if seg_on and not y_split else FORCE, yielded=True,
+            ref="astrbot:platform_settings.segmented_reply.enable" if seg_on and not y_split else "plugin:compat.force_send")
         split_live = split_on and not split_why and not block
-        add("typing_human", "打字节奏", self.conf("typing_human"), f"装了 {y_pace}，让它管" if y_pace else "",
-            "要用活人感的：配置 → 兼容 →「强制开：发消息…不让路」")
-        brake_why = (f"装了 {y_stop}，让它管" if y_stop
+        add("typing_human", "打字节奏", self.conf("typing_human"), f"装了 {y_pace}，交给它管" if y_pace else "",
+            FORCE, yielded=True, ref="plugin:compat.force_send")
+        brake_why = (f"装了 {y_stop}，交给它管" if y_stop
                      else "" if (split_live or seg_on) else "整段就是一条：自己分段、AstrBot 的分段回复都没开，没段可刹")
         add("typing_brake", "打字刹车", self.conf("typing_brake"), brake_why,
-            "打开「自己分段」" if not y_stop else "要用活人感的：配置 → 兼容 →「强制开：发消息…不让路」")
-        add("halt", "撤回 / 算了叫停", self.conf("halt"), f"装了 {y_stop}，让它管" if y_stop else "",
-            "要用活人感的：配置 → 兼容 →「强制开：发消息…不让路」")
+            "打开「自己分段」" if not y_stop else FORCE, yielded=bool(y_stop),
+            ref="plugin:send.self_split" if not y_stop else "plugin:compat.force_send")
+        add("halt", "撤回 / 算了叫停", self.conf("halt"), f"装了 {y_stop}，交给它管" if y_stop else "",
+            FORCE, yielded=True, ref="plugin:compat.force_send")
         qm = self.conf("quote_mode")
         add("quote_mode", "群里引用", qm != "off",
-            "AstrBot 的「引用回复」关着：「跟着 AstrBot 的引用回复」等于一条都不挂" if qm == "smart" and not _on(ps.get("reply_with_quote")) else "",
+            "AstrBot 的「回复时引用发送人消息」关着：「跟着 AstrBot 的引用回复」等于一条都不挂" if qm == "smart" and not _on(ps.get("reply_with_quote")) else "",
             "「群里引用哪条」改成「需要时才引用」")
         return rows
 

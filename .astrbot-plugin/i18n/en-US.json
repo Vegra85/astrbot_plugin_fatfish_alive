@@ -7,23 +7,28 @@
   "views": {
     "panel": {
       "title": "Alive panel",
-      "description": "Health check, gathering, group rhythm, token saving, spending, troubleshooting"
+      "description": "Status, recent @s / DMs it didn't answer, health check details"
     }
   },
   "pages": {
     "panel": {
       "title": "Alive panel",
-      "description": "Health check, gathering, group rhythm, token saving, spending, troubleshooting"
+      "description": "Status, recent @s / DMs it didn't answer, health check details"
     }
   },
   "config": {
     "alive": {
-      "description": "Master switch · Mode · Quiet hours",
-      "hint": "First time: only set \"Mode\" below. The panel is at Plugins → FatFish · Alive → Alive panel; if something feels off, check the panel's troubleshooting tab first.",
+      "description": "Mode · Quiet hours · Model for follow-up judgments",
+      "hint": "First time: only set \"Mode\" below and pick a cheap model for follow-up judgments. The panel is at Plugins → FatFish · Alive → Alive panel; if something feels off, read the one-line status at the top of the panel or the FAQ in the README.",
       "preset": {
         "description": "Mode (beginners only need this one)",
-        "hint": "With Quiet / Default / Chatty, the 12 options marked as mode-controlled follow the mode and your own values are ignored: the two follow-up score thresholds, max follow-up turns per person, the chime-in probability and count while online, min / max online minutes, the idle-probe probability, proactive lines per group per hour, the spend at which willingness halves, the willingness floor, and the base wait. To tune them yourself: pick \"Custom\", then turn on \"Show this group's advanced options\" in each group.",
-        "labels": ["Quiet", "Default", "Chatty", "Custom"],
+        "hint": "With Quiet / Default / Chatty, the 12 options marked as mode-controlled in the groups follow the mode and your own values are ignored (switching back to \"Custom\" brings yours back). To tune them yourself: pick \"Custom\", then turn on \"Show advanced options\" in that group.",
+        "labels": [
+          "Quiet",
+          "Default",
+          "Chatty",
+          "Custom"
+        ],
         "subtitles": [
           "Chimes in less, starts fewer conversations, and costs less",
           "Neither more nor less, same as the old defaults",
@@ -31,54 +36,71 @@
           "Uses every detailed option in each group"
         ]
       },
+      "judge_provider_id": {
+        "description": "Model for follow-up judgments (pick a cheap one)",
+        "hint": "When someone in a group doesn't @ it and it's unclear whether they're talking to it, it asks this model once (yes / no, a few dozen tokens). Empty = AstrBot's decision model first (if set up), then the chat model (often the most expensive)."
+      },
       "enabled": {
         "description": "Enable FatFish · Alive",
-        "hint": "Off = the whole plugin does nothing (gathering, group rhythm, token saving and the safety net all stop). To turn off just one part: turn on \"Show all groups and advanced options\" and use that group's own switch."
+        "hint": "Off = the whole plugin does nothing (wait-until-they-finish, group rhythm, token saving and the pre-send check all stop). You can also disable the whole plugin in AstrBot's plugin list; to turn off just one part, pick it under \"Adjust something else\" and use its own switch."
       },
       "quiet_hours": {
         "description": "Quiet hours",
-        "hint": "One range per line, e.g. \"01:00-07:00\"; ranges may cross midnight and there can be several; Beijing time by default. Empty = no quiet hours. During quiet hours it does not join in on its own or probe a quiet chat; @, quotes and wake words still get a reply, but just saying its name without an @ does not count. Private chats are not affected."
+        "hint": "One range per line, e.g. \"01:00-07:00\"; ranges may cross midnight and there can be several; Beijing time. Empty = no quiet hours. During quiet hours it does not join in on its own or probe a quiet chat; @, quotes and wake words still get a reply, but just saying its name without an @ does not count. Private chats are not affected."
       },
       "show_advanced": {
-        "description": "Show all groups and advanced options",
-        "hint": "Off only folds them away: whatever you changed still applies. On shows the quiet-hours time zone, \"No reply even when @'d during quiet hours\", the troubleshooting switch, and the six groups below: gathering, group rhythm, token saving, safety net, sending, compatibility."
+        "description": "Show advanced options",
+        "hint": "Off only folds them away: whatever you changed still applies. On shows the master switch, \"No reply even when @'d during quiet hours\" and the troubleshooting switch; each group's details are under \"Adjust something else\" below."
       }
     },
+    "show_section": {
+      "description": "Adjust something else",
+      "hint": "Pick a section to show only that one; \"No\" = folded away, whatever you changed still applies.",
+      "labels": [
+        "No",
+        "Wait until they finish",
+        "Follow-ups and chiming in",
+        "Spending and caps",
+        "Pre-send check",
+        "Splitting and quoting",
+        "Installed alongside other plugins"
+      ]
+    },
     "gather": {
-      "description": "Gathering (wait for a burst of messages, reply once)",
-      "hint": "Just leave it on. Details such as how long to wait and what counts as short are under \"Show this group's advanced options\" at the bottom of this group.",
+      "description": "Wait until they finish (wait for a burst of messages, reply once)",
+      "hint": "Just leave it on. Details such as how long to wait and what counts as short are under \"Show advanced options\" at the bottom of this group.",
       "show_advanced": {
-        "description": "Show this group's advanced options",
+        "description": "Show advanced options",
         "hint": "Off only folds them away: whatever you changed still applies."
       }
     },
     "rhythm": {
-      "description": "Group rhythm (follow-ups / staying online / idle probes / sign-offs)",
-      "hint": "Just leave it on. Score thresholds, probabilities, online time and penalties (including the mode-controlled ones) are under \"Show this group's advanced options\" at the bottom of this group.",
+      "description": "Follow-ups and chiming in (follows up without an @ / chimes in while chatting / breaks silences / signs off)",
+      "hint": "Just leave it on. Score thresholds, probabilities, online time and penalties (including the mode-controlled ones) are under \"Show advanced options\" at the bottom of this group.",
       "show_advanced": {
-        "description": "Show this group's advanced options",
+        "description": "Show advanced options",
         "hint": "Off only folds them away: whatever you changed still applies."
       }
     },
     "budget": {
-      "description": "Token saving (the more it spends, the less it chimes in)",
-      "hint": "Just leave it on. Prices, the curve, exponents and daily caps (including the mode-controlled ones) are under \"Show this group's advanced options\" at the bottom of this group. Not using DeepSeek: the panel's token-saving tab shows which price your model is billed at.",
+      "description": "Spending and caps (token saving: the more it spends, the less it chimes in)",
+      "hint": "Just leave it on. The curve, exponents and daily caps (including the mode-controlled ones) are under \"Show advanced options\" at the bottom of this group. Prices are no longer shown on this page (DeepSeek by default; values you set before still apply).",
       "show_advanced": {
-        "description": "Show this group's advanced options",
+        "description": "Show advanced options",
         "hint": "Off only folds them away: whatever you changed still applies."
       }
     },
     "guard": {
-      "description": "Safety net (error blocking / empty-reply rescue / clean-up before sending)",
+      "description": "Pre-send check (error blocking / empty-reply rescue / clean-up before sending)",
       "hint": "All on by default (removing assistant-style phrases, removing emoji and messaging the admin about errors are off); usually nothing to change. Errors, thinking and tool-call markup are handled in every reply; everything else only touches model replies, never other plugins' command replies."
     },
     "send": {
-      "description": "Sending (self-splitting / typing pace / typing brake / which message to quote)",
-      "hint": "Self-splitting is on for new installs: one reply is sent as two or three messages (do not turn on AstrBot's segmented reply at the same time). Typing pace and the typing brake are off by default."
+      "description": "Splitting and quoting (own splitting / typing pace / typing brake / which message to quote in groups)",
+      "hint": "Own splitting is on for new installs: one reply is sent as two or three messages. Pick one: AstrBot's \"Segmented reply\" (simple) or Alive's own splitting (more human); with both on, Alive turns its own off. Typing pace and the typing brake are off by default."
     },
     "compat": {
-      "description": "Compatibility (step aside when similar plugins are installed)",
-      "hint": "When a similar plugin is installed it steps aside automatically, and the log and the panel say which one. Usually nothing to change."
+      "description": "Installed alongside other plugins (turns off the overlapping part when a similar plugin is installed)",
+      "hint": "When a similar plugin is installed it turns off the overlapping part automatically; the health check and the panel say which plugin and which part. Usually nothing to change."
     }
   }
 }

@@ -605,8 +605,8 @@ async def flow():
     check(p.no_stream(e3) is False and p.stats.get("no_stream") == 1, "已经是 False（AstrBot 的唤醒事件自己就设了）：不动、不记")
     mods = p._sc_mods()
     f = [x for x in SC.check({"provider_settings": {"streaming_response": True}}, mods) if x["id"] == "streaming"]
-    check(mods.get("no_stream") is True and f and f[0]["level"] == "建议" and "已自动处理：活人感管的那几轮不走流式" in f[0]["now"],
-          "自检：mods 带 no_stream → 「流式输出」那条改成「已自动处理：活人感管的那几轮不走流式」（建议，不算冲突）", f)
+    check(mods.get("no_stream") is True and f and f[0]["level"] == "提示" and "已自动处理：活人感管的那几轮不走流式" in f[0]["now"],
+          "自检：mods 带 no_stream → 「流式输出」那条改成「已自动处理：活人感管的那几轮不走流式」（v0.7.0 起算提示，不算冲突）", f)
     f0 = [x for x in SC.check({"provider_settings": {"streaming_response": True}}, {}) if x["id"] == "streaming"]
     check(f0 and f0[0]["level"] == "冲突", "mods 不带这个键（test_selfcheck 那样）：照旧是冲突", f0)
     bad = NoStreamEv(G1, U1, "阿木", "在吗", at=True)

@@ -396,8 +396,8 @@ def section_a5():
     check(cpt.yields(old, "gather", False) and not cpt.yields(old, "gather", True) and cpt.where_of(old, "rhythm") == "group"
           and cpt.yields(("smoothchat", "x", ("gather", "rhythm")), "gather", True) and cpt.where_of(old, "send") == "",
           "老的三元组（存档 / 单测里的）也认：按 WHERE 表，没写的两边都让，不在里面的不让")
-    check(cpt.scope_text(("repeat", "gather"), cpt._where("private_companion", ("repeat",))) == "跟复读、攒一攒（只在私聊）"
-          and cpt.scope_text(("gather", "rhythm", "budget")) == "攒一攒、群聊节奏、省 token 的拦截",
+    check(cpt.scope_text(("repeat", "gather"), cpt._where("private_companion", ("repeat",))) == "跟复读、等他说完再回（只在私聊）"
+          and cpt.scope_text(("gather", "rhythm", "budget")) == "等他说完再回、群聊节奏、省 token 的拦截",
           "日志 / 面板的写法：只在私聊让的写「（只在私聊）」，别的照旧")
 
     def one(st):
@@ -705,8 +705,8 @@ async def section_b6():
     check(p.gather._msg(g1) is None and not g1.is_stopped() and g1.get_extra("fatfish_ask") is None,
           "群里照常让路：攒一攒不记、不等、不并（交给天使之心）")
     st = p.status_text()
-    check("攒一攒：开（群里让路：装了 angel_heart；私聊照常）" in st and "因为装了 angel_heart，" in st,
-          "/活人感：写明「群里让路、私聊照常」", st[:240])
+    check("等他说完再回：开（群里停用了，交给 angel_heart；私聊照常）" in st and "装了 angel_heart：" in st,
+          "/活人感：写明「群里停用了、私聊照常」（v0.7.0 大白话：让路 → 停用了，交给它）", st[:240])
     snap = p.snapshot()
     gm = snap["alive"]["modules"]["gather"]
     fd = {x["label"]: x for x in snap["alive"]["yield"]["found"]}
@@ -735,9 +735,10 @@ async def section_b7():
           and p.yield_reason("repeat") == "private_companion" and p.yield_reason("repeat", private=True) == "",
           "消息防抖动 / 私聊陪伴：攒一攒只在私聊让，群里照常；私聊陪伴的跟复读只在群里让")
     st = p.status_text()
-    check("攒一攒：开（私聊让路：装了 continuous_message、private_companion；群里照常）" in st and "攒一攒（只在私聊）已让路" in st,
-          "/活人感：写明「私聊让路、群里照常」「攒一攒（只在私聊）已让路」", st[:300])
-    check(any("continuous_message → 攒一攒（只在私聊）" in x for x in lines_with("[兼容]")), "日志：让路那一行写明「（只在私聊）」")
+    check("等他说完再回：开（私聊停用了，交给 continuous_message、private_companion；群里照常）" in st
+          and "等他说完再回（只在私聊）停用了（交给它）" in st,
+          "/活人感：写明「私聊停用了、群里照常」「等他说完再回（只在私聊）停用了」", st[:300])
+    check(any("continuous_message → 等他说完再回（只在私聊）" in x for x in lines_with("[兼容]")), "日志：让路那一行写明「（只在私聊）」")
     # （改测试：v0.6.1 起不读 data/config 里别的插件的配置文件 —— 文件里写着只管群，插件实例上看不到配置：按读不到（两边都让）；
     # 实例上的配置写着只管群：只在群里让）
     cfg_dir = p.data_dir.parent.parent / "config"

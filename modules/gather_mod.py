@@ -52,7 +52,7 @@ import astrbot.api.message_components as Comp
 
 from .. import fishkit as fk
 from ..core.angel import release_angel
-from ..core.conf import truthy
+from ..core.conf import preset_value, truthy
 from ..core.gather import DEFAULTS, Gatherer, merge_lines
 from ..core.guard import drop_think
 from .privacy import member_names
@@ -398,7 +398,13 @@ class GatherMod:
             return
         t = getattr(event, "created_at", None) or time.time()
         key = self._key(event)
-        m = self.g.note(key, t=t, ev=event)
+        base = None
+        try:  # （v0.7.0「这一阵」）这个群有临时档位：「基础等几秒」按那一档（记在这条上；各群共用的 cfg 不动，免得串到别的群）
+            tp = self.host.temp_preset_of_event(event)
+            base = preset_value(tp, "gather", "base_sec") if tp else None
+        except Exception:  # noqa: BLE001
+            base = None
+        m = self.g.note(key, t=t, ev=event, base=base)
         self.by_ev[id(event)] = m
         # （B9 alive-gather-04）他发出了一条：「正在输入」清掉，只认这条之后新来的通知（QQ 发完不一定补发「停止输入」）
         self.typing_at.pop(key, None)
@@ -570,14 +576,14 @@ class GatherMod:
     def _fixed(self, m, why, extra):
         """不问模型、固定多等 extra 秒（tail_ask 关着时就是这样；B3 起没配判断模型 / 问够了 / 停着也这样）"""
         self._today()["tail_fixed"] += 1
-        self._tail_note(m, f"尾巴含糊：没问模型（{why}）→ 固定多等 {extra:g} 秒")
+        self._tail_note(m, f"话像没说完：没问模型（{why}）→ 固定多等 {extra:g} 秒")
         logger.info(f"{TAG} {self._lm(m)} 尾巴含糊，没问模型（{why}）→ 固定多等 {extra:g} 秒")
         return extra
 
     def _tail_fail(self, m, why):
         """问了没问成（超时 / 出错 / 看不懂）→ 当成说完了（照旧）"""
         self._today()["tail_fail"] += 1
-        self._tail_note(m, f"尾巴含糊：问了没问成（{fk.scrub_digits(str(why), '#')}）→ 当成说完了")
+        self._tail_note(m, f"话像没说完：问了没问成（{fk.scrub_digits(str(why), '#')}）→ 当成说完了")
         logger.info(f"{TAG} {self._lm(m)} 尾巴含糊，问了一下没问成（{why}）→ 当成说完了")
         return 0
 
@@ -622,7 +628,7 @@ class GatherMod:
                     failed = g.why
                     continue
                 n = extra if g.value else 0
-                self._tail_note(m, "尾巴含糊：问了决策模型 → " + (f"还没说完，再等 {n:g} 秒" if n else "说完了"))
+                self._tail_note(m, "话像没说完：问了决策模型 → " + (f"还没说完，再等 {n:g} 秒" if n else "说完了"))
                 logger.info(
                     f"{TAG} {self._lm(m)} 尾巴含糊（「{snip}」），问了一下决策模型 → "
                     + (f"还没说完，再等 {n:g} 秒" if n else "说完了")
@@ -651,7 +657,7 @@ class GatherMod:
             n, ok = parse_tail(getattr(g.value, "completion_text", "") or "")
             if not ok:
                 return self._tail_fail(m, "回答看不懂")
-            self._tail_note(m, "尾巴含糊：问了一下 → " + (f"再等 {n} 秒" if n else "说完了"))
+            self._tail_note(m, "话像没说完：问了一下 → " + (f"再等 {n} 秒" if n else "说完了"))
             logger.info(
                 f"{TAG} {self._lm(m)} 尾巴含糊（「{snip}」），问了一下 → " + (f"再等 {n} 秒" if n else "说完了")
             )
@@ -674,8 +680,9 @@ class GatherMod:
                 return False
             extra = max(0.0, self._c("tail_extra_sec", 4.0))
             logger.info(
-                f"{TAG} 没配判断模型（「尾巴含糊：问哪个模型」「接话：判断用哪个模型」都空着）：尾巴含糊不再拿对话模型问，"
-                f"改成固定多等 {extra:g} 秒（配了 AstrBot 的决策模型会先问它）；想照旧问对话模型：打开「尾巴含糊：没配判断模型时用对话模型问」"
+                f"{TAG} 没配判断模型（「话像没说完：问哪个模型」「接话判断用哪个模型」都空着）：话像没说完时不再拿对话模型问，"
+                f"改成固定多等 {extra:g} 秒（配了 AstrBot 的决策模型会先问它）；想照旧问对话模型：插件卡片上的齿轮 →「还要调别的」选"
+                "「等他说完再回」→ 打开「话像没说完：没配判断模型时用对话模型问」（先打开这一组的「显示高级项」）"
             )
             meta["tail_fixed_noted"] = True
             self.host.store.save(force=True)

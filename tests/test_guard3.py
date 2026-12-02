@@ -139,7 +139,8 @@ check(G.notify_why("auth", 1) == "要人处理" and G.notify_why("quota", 1) == 
 nt = G.notify_text("auth", n_win=1, n_today=3, first="09:01", last="09:05", where="群#k3fa", head="Error code: 401 - sk-***")
 check(nt.startswith("（鱼力max · 活人感）模型报错提醒：Key 无效") and "最近 10 分钟 1 次，今天 3 次（第一次 09:01，最近一次 09:05）" in nt
       and "在哪：群#k3fa" in nt and "报错开头（打过码）：Error code: 401 - sk-***" in nt and "去哪改：" in nt
-      and "回退对话模型" in nt and "6 小时内不再提醒" in nt and "关掉「报错私信 AstrBot 管理员」" in nt,
+      and "回退对话模型" in nt and "6 小时内不再提醒" in nt and "关掉「报错私信 AstrBot 管理员（默认关）」" in nt
+      and "插件卡片上的齿轮 →「还要调别的」选「发出去前检查」" in nt and "服务提供商" not in nt and "AstrBot 配置 →" not in nt,
       "notify_text：类别、次数、时间、打码的会话、打码的报错开头、去哪改、回退模型在哪、多久不再提醒、怎么关", nt)
 check("回退对话模型" in G.notify_text("network", n_win=5, n_today=5) and "回退对话模型" in G.notify_text("quota", n_win=1, n_today=1)
       and "回退对话模型" not in G.notify_text("server", n_win=5, n_today=5) and "回退对话模型" not in G.notify_text("empty", n_win=5, n_today=5),

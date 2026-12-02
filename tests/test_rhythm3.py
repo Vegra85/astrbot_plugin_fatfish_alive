@@ -692,13 +692,13 @@ async def flow():
     rm.fu.st(gk)["sent"] = 0.0
     e = await say(p, G1, U2, "小李", "请问一下明天食堂开门吗")
     check(gk not in rm.lurk_q, "今天刚说过一次（离上次不到 120 分钟）：不记新的候选", rm.lurk_q.get(gk))
-    check("离上次观望插话不到 120 分钟" in rm._lurk_stop(gk, time.time()), "离上次不到 120 分钟：不说", rm._lurk_stop(gk, time.time()))
+    check("离上次答没人答的求助不到 120 分钟" in rm._lurk_stop(gk, time.time()), "离上次不到 120 分钟：不说", rm._lurk_stop(gk, time.time()))
     rm.lines.clear()
     now = time.time()
     rm.lines.append({"t": int(now - 2), "g": G1, "kind": "lurk", "text": "a"})
     rm.lines.append({"t": int(now - 1), "g": G1, "kind": "lurk", "text": "b"})
     stop = rm._lurk_stop(gk, now)
-    check("今天观望插话说了 2 次" in stop, "这个群今天已经说了 2 次：不再说（每天最多 2 次；按记下的算，重启不丢）", stop)
+    check("今天答没人答的求助说了 2 次" in stop, "这个群今天已经说了 2 次：不再说（每天最多 2 次；按记下的算，重启不丢）", stop)
     rm.lines.clear()
     rm.lines.append({"t": int(now - 3 * 3600), "g": G1, "kind": "lurk", "text": "a", "drop": "重样了"})
     check(rm._lurk_stop(gk, now) == "", "生成完没发的那句不算次数", rm._lurk_stop(gk, now))
@@ -789,8 +789,8 @@ async def flow():
     await settle(p)
     check(len(bot.calls) == 1 and lines_with("回戳让路"), "装了 qqmind（它自己接戳）：回戳让路", bot.calls)
     check(p.yield_reason("poke") == "qqmind" and p.active("rhythm") and p.yield_reason("repeat") == ""
-          and "回戳已让路" in p.status_text() and p.snapshot()["rhythm"]["b8"]["poke_yield"] == "qqmind",
-          "只让回戳这一小块：群聊节奏照样干活、跟复读不让；/活人感、面板写明「回戳已让路」", p.status_text()[:300])
+          and "回戳停用了（交给它）" in p.status_text() and p.snapshot()["rhythm"]["b8"]["poke_yield"] == "qqmind",
+          "只让回戳这一小块：群聊节奏照样干活、跟复读不让；/活人感、面板写明「回戳停用了（交给它）」", p.status_text()[:300])
     p.config["compat"]["force_rhythm"] = True
     check(p.yield_reason("poke") == "", "「强制开群聊节奏」也管这两小块：不让路")
     p.config["compat"]["force_rhythm"] = False

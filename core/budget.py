@@ -139,15 +139,15 @@ PRICE_SRC = {
     "user": "按你填的价",
     "custom": "按你改的三个价",
     "builtin": "按内置价",
-    "fallback": "没定价，按兜底价",
-    "unknown": "不知道是哪个模型，按兜底价",
+    "fallback": "没定价，按默认价（DeepSeek）",
+    "unknown": "不知道是哪个模型，按默认价（DeepSeek）",
 }
 # ───────── B11：钱花在哪（alive-budget-05）─────────
 PURPOSES = ("reply", "judge", "tail", "line", "rescue", "other")
 PURPOSE_NAME = {
     "reply": "主回复",
     "judge": "接话判断",
-    "tail": "尾巴含糊",
+    "tail": "话像没说完",
     "line": "冷场 / 收尾",
     "rescue": "空回救援",
     "other": "别的插件交来的",
@@ -1171,28 +1171,27 @@ class Budget:
         有模型没定价（按兜底价算的）/ 峰谷价开着但最近没走 DeepSeek 官方接口 / 缓存命中率持续偏低"""
         now = time.time() if now is None else now
         out = []
-        where = "本插件配置 → 省 token →「{}」（先打开「显示高级项」）"
         recent = [(k, e) for k, e in self.models.items() if now - float(e.get("last") or 0) < 24 * 3600]
         unpriced = [k for k, _ in recent if self.price_of(k)["src"] == "fallback"]
         if unpriced:
+            # （v0.7.0 统一做法十.3）价格不在配置页显示了（改过的照样生效）：这一条只是提示花费按 DeepSeek 的价估
             out.append({
-                "id": "budget.unpriced", "group": "省 token", "status": "warn", "scope": "global",
-                "title": "有模型没定价：按兜底价（默认是 DeepSeek 的价）算的",
+                "id": "budget.unpriced", "group": "省 token", "status": "info", "scope": "global",
+                "title": "有模型没定价：花费按 DeepSeek 的价估算",
                 "now": "最近 24 小时：" + "、".join(x[:30] for x in unpriced[:5]),
-                "why": "花费算不准：贵的模型花得快却显得便宜（该少说的时候不少说），便宜的反过来",
-                "fix": "在「按模型的价格」里加一行「模型名 = 输入,命中,输出」（美元 / 百万 token，看服务商的价格页）",
-                "where": where.format("按模型的价格"), "ref": "plugin:budget.model_prices",
+                "why": "面板上的钱只是估算：贵的模型花得快却显得便宜（该少说的时候不少说），便宜的反过来",
+                "fix": "知道一下就行（价格不在配置页显示了，以前填过的照样生效）",
+                "where": "", "ref": "",
             })
         if self.cfg["peak_enable"] and recent and not any(
             e.get("api") == "deepseek" or (not e.get("api") and "deepseek" in norm_model(k)) for k, e in recent
         ):
             out.append({
-                "id": "budget.peak_unused", "group": "省 token", "status": "warn", "scope": "global",
+                "id": "budget.peak_unused", "group": "省 token", "status": "info", "scope": "global",
                 "title": "峰谷价开着，但最近没有走 DeepSeek 官方接口的调用",
                 "now": "峰谷价只乘 DeepSeek 官方接口（api.deepseek.com）的调用：最近 24 小时用到的模型都没走它，所以都没乘",
-                "why": "开着不碍事；你用的不是 DeepSeek 官方接口的话可以关掉，省得看着糊涂",
-                "fix": "关掉「DeepSeek 峰谷价」", "where": where.format("DeepSeek 峰谷价：高峰时段价格翻倍"),
-                "ref": "plugin:budget.peak_enable",
+                "why": "开着不碍事：峰谷价只是用来估算花费",
+                "fix": "不用管（价格这几项不在配置页显示了）", "where": "", "ref": "",
             })
         low = self.hit_low(now)
         if low:
@@ -1206,9 +1205,10 @@ class Budget:
                 "title": "缓存命中率偏低",
                 "now": f"最近 {low['hours']} 小时命中 {low['rate']:.0%}（这一天里最高 {low['best']:.0%}）{seen}",
                 "why": "命中缓存的输入便宜几十倍：命中率掉下来，同样的聊天账单会翻几倍",
-                "fix": ("常见原因：别的插件每轮往人设（system prompt）里塞会变的东西（时间、记忆、好感度）；"
-                        "AstrBot 截断 / 压缩了对话；刚换了人设或模型。前两种去对应的插件 / AstrBot 配置里改"),
-                "where": "别的插件的配置 / AstrBot 配置 → 对话（最多携带对话轮数、上下文压缩）", "ref": "",
+                "fix": ("常见原因：别的插件每轮往人设（system prompt）里塞会变的东西（时间、记忆、好感度）：去那个插件的配置里关；"
+                        "AstrBot 截断 / 压缩了对话：把「压缩前最多保留对话轮数」调大；刚换了人设或模型：过一阵自己会好"),
+                # （v0.7.0 十一.1）去哪改只写 ref（体检那一层按 fishkit 的位置表出那句话）：AstrBot 的上下文管理策略
+                "where": "", "ref": "astrbot:agent_runner.config.compression.max_turns",
             })
         return out
 

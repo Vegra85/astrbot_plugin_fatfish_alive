@@ -77,6 +77,13 @@ VER = re.search(
 BIN = Path(sys.executable).parent
 ASTRBOT = str(BIN / "astrbot") if (BIN / "astrbot").exists() else "astrbot"
 SLOW = float(os.environ.get("E2E_SLOW") or 1)  # 统一做法五.2：机器忙（CI、好几个一起跑）时等待乘它
+_T_OFF = time.time() - time.monotonic()
+
+
+def wall():
+    """（12-02）测试这边比先后、算等多久用的钟：跟 time.time() 一样是秒数，但不会往回跳。WSL 的时钟每 30 多秒会往回跳 2 秒左右，
+    拿 time.time() 比先后，刚回的话会被当成上一轮的（这一轮「没回」）、晚到的又被算进下一轮。发给 AstrBot 的消息时间、JWT 照旧用真时钟"""
+    return time.monotonic() + _T_OFF
 try:  # 只读版本号，不 import astrbot.core（统一做法五.1）
     from importlib.metadata import version as _pkg_version
 
@@ -154,24 +161,24 @@ async def chat_completions(request):
     if "SLOW" in first and "你在旁观一个 QQ 群" not in system:
         await asyncio.sleep(4.0)
     if "你在旁观一个 QQ 群" in system:
-        judge_calls.append({"system": system, "body": last, "t": time.time()})
+        judge_calls.append({"system": system, "body": last, "t": wall()})
         text = JUDGE["answer"]
     elif "突然安静了几分钟" in system:
         line_calls.append(
-            {"kind": "probe", "system": system, "prompt": last, "t": time.time()}
+            {"kind": "probe", "system": system, "prompt": last, "t": wall()}
         )
         text = "试探：话说回来"
     elif "现在想下线" in system:
         line_calls.append(
-            {"kind": "exit", "system": system, "prompt": last, "t": time.time()}
+            {"kind": "exit", "system": system, "prompt": last, "t": wall()}
         )
         text = "收尾：我先去吃饭了"
     elif "你上一次没有给出正文" in system:
-        rescue_calls.append({"system": system, "prompt": last, "t": time.time()})
+        rescue_calls.append({"system": system, "prompt": last, "t": wall()})
         text = "补救：好的这是补上的一句"
     else:
         chat_calls.append(
-            {"messages": msgs, "system": system, "last": last, "t": time.time()}
+            {"messages": msgs, "system": system, "last": last, "t": wall()}
         )
         if "BOOM" in first:
             return web.json_response(
@@ -296,7 +303,7 @@ class FakeQQ:
                         else str(msg)
                     )
                     gid = int(p.get("group_id") or 0) or -int(p.get("user_id") or 0)
-                    self.sent.append((gid, text, time.time(), self.mid))
+                    self.sent.append((gid, text, wall(), self.mid))
                     self.store[self.mid] = {
                         "post_type": "message",
                         "message_type": "group",
@@ -423,23 +430,23 @@ class FakeQQ:
 
     async def wait_n(self, gid, since, n, timeout=20.0):
         """等机器人在这里发够 n 条（或者超时）→ 发了的那几条"""
-        end = time.time() + timeout
-        while time.time() < end:
+        end = wall() + timeout
+        while wall() < end:
             got = [x for x in self.sent if x[0] == gid and x[2] >= since]
             if len(got) >= n:
                 return got
             self.new_sent.clear()
             try:
                 await asyncio.wait_for(
-                    self.new_sent.wait(), max(0.05, end - time.time())
+                    self.new_sent.wait(), max(0.05, end - wall())
                 )
             except TimeoutError:
                 pass
         return [x for x in self.sent if x[0] == gid and x[2] >= since]
 
     async def wait_sent(self, gid, since, timeout=15.0, has=""):
-        end = time.time() + timeout
-        while time.time() < end:
+        end = wall() + timeout
+        while wall() < end:
             got = [
                 s for s in self.sent if s[0] == gid and s[2] >= since and has in s[1]
             ]
@@ -448,7 +455,7 @@ class FakeQQ:
             self.new_sent.clear()
             try:
                 await asyncio.wait_for(
-                    self.new_sent.wait(), max(0.05, end - time.time())
+                    self.new_sent.wait(), max(0.05, end - wall())
                 )
             except asyncio.TimeoutError:
                 pass
@@ -553,8 +560,9 @@ PD_BEFORE = set()  # 开跑前 data/plugin_data 下本插件目录以外的东�
 
 def plugin_defaults():
     schema = json.loads((PLUGIN_SRC / "_conf_schema.json").read_text(encoding="utf-8"))
+    # （v0.7.0）最外层多了「还要调别的」（show_section，不是分组）：照它自己的默认值
     return {
-        g: {k: v.get("default") for k, v in (gv.get("items") or {}).items()}
+        g: ({k: v.get("default") for k, v in (gv.get("items") or {}).items()} if gv.get("type") == "object" else gv.get("default"))
         for g, gv in schema.items()
     }
 
@@ -745,16 +753,43 @@ def sent_to(gid, since):
 qq_ref = [None]
 
 
+SESS = [None, None]  # main 里连上面板以后填（aiohttp 会话、请求头）：settle() 要问面板「是不是还在等他说完再回」
+
+
+async def settle(qq, cap=12.0):
+    """（12-02）说下一句之前，先等上一轮落地：机器人这边没在「等他说完再回」，回话请求、判断请求、补救请求、发出去的话都停了 1 秒
+    （最多等 cap 秒）。不等的话，上一轮晚到的回话会被算进这一轮，或者下一句赶在它回话之前到、被并进同一轮（机器忙、WSL 时钟往回跳时常见）"""
+    end = wall() + cap * SLOW
+    last, quiet_from = None, wall()
+    while wall() < end:
+        cur = (len(qq.sent), len(chat_calls), len(judge_calls), len(line_calls), len(rescue_calls))
+        if cur != last:
+            last, quiet_from = cur, wall()
+        elif wall() - quiet_from >= 1.0:
+            if SESS[0] is None:
+                return
+            try:
+                code, st = await api_get(SESS[0], SESS[1])
+                if code != 200 or not ((st.get("gather") or {}).get("waiting")):
+                    return
+            except Exception:  # noqa: BLE001  面板问不到（重启中）就不等了
+                return
+        await asyncio.sleep(0.25)
+
+
 async def turn(qq, gid, uid, text="", expect=True, quiet=3.5, **kw):
-    """说一句 → 等机器人回（expect=False 时等 quiet 秒确认没回）→ (回了的话[], 这一轮的回话请求[], 这一轮记下的 kind[])"""
-    nc, nk, t0 = len(chat_calls), len(kinds()), time.time()
+    """说一句 → 等机器人回（expect=False 时等 quiet 秒确认没回）→ (回了的话[], 这一轮的回话请求[], 这一轮记下的 kind[])。
+    （12-02）先 settle()；这一轮的回话按发出去的先后（下标）认，不按时钟"""
+    await settle(qq)
+    nc, nk, ns, t0 = len(chat_calls), len(kinds()), len(qq.sent), wall()
     await qq.say(gid, uid, text, **kw)
     got = await qq.wait_sent(gid, t0, timeout=15 * SLOW if expect else quiet)
     await asyncio.sleep(0.8 if got else 0.3)
+    mine = [x for x in qq.sent[ns:] if x[0] == gid]
     if text.startswith("/"):
-        CMD_SAID.extend(x[1] for x in qq.sent if x[0] == gid and x[2] >= t0)
+        CMD_SAID.extend(x[1] for x in mine)
     return (
-        [x[1] for x in qq.sent if x[0] == gid and x[2] >= t0],
+        [x[1] for x in mine],
         chat_calls[nc:],
         kinds()[nk:],
     )
@@ -796,8 +831,8 @@ def llm_total():
 
 async def wait_log(marker, before, timeout):
     """等日志里 marker 出现的次数超过 before（或者超时）→ 现在的次数"""
-    end = time.time() + timeout
-    while time.time() < end:
+    end = wall() + timeout
+    while wall() < end:
         n = log_text().count(marker)
         if n > before:
             return n
@@ -876,6 +911,7 @@ async def main():
     try:
         proc, qq = await start(env, log)
         s = aiohttp.ClientSession()
+        SESS[:] = [s, hdr]
         text = log_text()
         print(f"[0 装上（一起装的：{'、'.join(SIBLINGS) or '没有（--alone）'}）]")
         check(
@@ -889,14 +925,14 @@ async def main():
                 f"一起装的 {n} 也加载了",
             )
         sc_lines = [x for x in text.splitlines() if "[活人感] [自检]" in x]
-        # （改测试：B7 alive-ux-01 起 AstrBot 默认开着的「只 @ 机器人是否触发等待」算一项冲突 —— 「默认 0 项冲突」不再是事实，
-        # 跟 test_selfcheck §1 同一处改动。这套用的就是 AstrBot 的默认配置，所以正好 1 项冲突、就是它）
+        # （改测试：v0.7.0 统一做法十.1 / 十.7 起 AstrBot 默认开着的「只 @ 机器人是否触发等待」是提示（出厂设置，建议关掉、交给活人感）：
+        # 提示不一条条写进日志，汇总里数个数。这套开着群聊上下文、一次带 1000 条 → 一条建议）
         check(
-            any("查了 AstrBot 的" in x and "1 项冲突" in x for x in sc_lines)
-            and any("冲突：「只 @ 机器人是否触发等待」开着" in x and "改：" in x for x in sc_lines)
-            and any("群聊上下文一次带太多条" in x and "改：" in x for x in sc_lines)
+            any("查了 AstrBot 的" in x and "0 项冲突、1 项建议" in x and "项提示" in x for x in sc_lines)
+            and not any("「只 @ 机器人是否触发等待」" in x for x in sc_lines)
+            and any("建议：群聊上下文一次带太多条" in x and "改：" in x for x in sc_lines)
             and not any("主动回复" in x for x in sc_lines),
-            "（v0.5.0）加载时自检写进了日志：主动回复关着 → 不报；AstrBot 默认开着「只 @ 也等」→ 一项冲突；"
+            "（v0.5.0）加载时自检写进了日志：主动回复关着 → 不报；AstrBot 默认开着「只 @ 也等」→ 提示（只在汇总里数，不写成一行）；"
             "这套开着群聊上下文、一次带 1000 条 → 一条建议（一条一行、写了怎么改）",
             sc_lines,
         )
@@ -992,13 +1028,13 @@ async def main():
             "接话：不带 @ 接着说 → 接了（群聊节奏），攒一攒等了一下也没回两遍",
             (said, len(chats), ks),
         )
-        t0 = time.time()
+        t0 = wall()
         said, chats, ks = await turn(qq, G1, A, "好了", expect=False, quiet=5.0)
         check(
             not said and not chats,
             "收尾句「好了」：不接（以前会因为「它刚回的就是他」接上）",
         )
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G2, B, "问你个事", at_bot=True)
         await asyncio.sleep(0.6)
         await qq.say(G2, B, "就是火锅怎么吃")
@@ -1013,7 +1049,7 @@ async def main():
             "攒一攒：@ 后马上补了一句 → 并成一次、只回一遍",
             ([c["last"][-120:] for c in cs], sent_to(G2, t0)),
         )
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G3, C, "稍等", at_bot=True)
         await asyncio.sleep(4.5)  # 普通的话 3.5 秒就回了；「稍等」要多等
         mid = [c for c in chat_calls if c["t"] >= t0 and "稍等" in c["last"]]
@@ -1066,7 +1102,7 @@ async def main():
         said, chats, ks = await turn(qq, G1, ADMIN, "/活人感")
         check(
             said
-            and all(x in said[0] for x in ("攒一攒", "群聊节奏", "省 token", "兜底"))
+            and all(x in said[0] for x in ("等他说完再回", "群聊节奏", "省 token", "发出去前检查"))  # （v0.7.0 大白话）
             and not chats,
             "管理员 /活人感：四个模块的状态",
             said,
@@ -1175,7 +1211,7 @@ async def main():
         # （改测试：AstrBot 对接口 500 会退避重试 5 次（1+2+4+8 秒，两版都是），报错那句十几秒后才到发送前那一步。
         # 原来只等 6 秒，机器一忙就等不到、这一条白过，报错还会晚到下一段。改成等到兜底拦下的那条日志（最多 30 秒 × E2E_SLOW））
         nlog = log_text().count("框架报错没发出去")
-        t_boom = time.time()
+        t_boom = wall()
         await qq.say(G4, A, "BOOM 在吗", at_bot=True)
         await wait_log("框架报错没发出去", nlog, 30 * SLOW)
         await asyncio.sleep(1.0)
@@ -1194,7 +1230,7 @@ async def main():
         )
         # v0.4.3：私聊里回不上 → 换成一句系统提示（同一个人 30 分钟一次；不进对话记录）
         PB = -A
-        t0 = time.time()
+        t0 = wall()
         await qq.say_private(A, "BOOM 私聊在吗")
         await qq.wait_sent(PB, t0, timeout=30 * SLOW)  # 同上：AstrBot 先重试十几秒
         await asyncio.sleep(1.0)
@@ -1206,7 +1242,7 @@ async def main():
             "私聊里模型接口报错：报错没发，换成一句系统提示（v0.4.3）",
             said_p,
         )
-        t1 = time.time()
+        t1 = wall()
         nlog = log_text().count("框架报错没发出去")
         await qq.say_private(A, "BOOM 私聊再问一次")
         await wait_log("框架报错没发出去", nlog, 30 * SLOW)  # 等这一轮的报错真到了、被拦下了，再看有没有提示
@@ -1214,7 +1250,7 @@ async def main():
         said_p2 = [x[1] for x in qq.sent if x[0] == PB and x[2] >= t1]
         check(not said_p2, "30 分钟里同一个人又回不上：不再提示", said_p2)
         nc = len(chat_calls)
-        t2 = time.time()
+        t2 = wall()
         await qq.say_private(A, "私聊正常说一句")
         await qq.wait_sent(PB, t2, timeout=15)
         await asyncio.sleep(0.8)
@@ -1273,7 +1309,7 @@ async def main():
         print("\n[4 每个模块单独关]")
         BASE["guard"] = {}
         code, d = await set_config(s, hdr, gather={"enable": False})
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G2, B, "关攒一攒第一句", at_bot=True)
         await asyncio.sleep(0.6)
         await qq.say(G2, B, "关攒一攒第二句")
@@ -1291,7 +1327,7 @@ async def main():
         said, chats, ks = await turn(qq, G1, A, "喂喂", at_bot=True)
         said, chats, ks = await turn(qq, G1, A, "你还在吗你", expect=False, quiet=6.0)
         check(not said and not ks, "群聊节奏关掉：不带 @ 接着说不接", (said, ks))
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G2, B, "只关节奏第一句", at_bot=True)
         await asyncio.sleep(0.6)
         await qq.say(G2, B, "只关节奏第二句")
@@ -1304,7 +1340,7 @@ async def main():
             [c["last"][-80:] for c in cs],
         )
         code, d = await set_config(s, hdr, alive={"enabled": False})
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G2, B, "总开关第一句", at_bot=True)
         await asyncio.sleep(0.6)
         await qq.say(G2, B, "总开关第二句")
@@ -1386,7 +1422,7 @@ async def main():
             st["gather"]["today"],
         )
         await api_post(s, hdr, {"m": "budget", "do": "full", "hours": -1})
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G2, B, "让路第一句", at_bot=True)
         await asyncio.sleep(0.6)
         await qq.say(G2, B, "让路第二句")
@@ -1425,7 +1461,7 @@ async def main():
 
         print("\n[5b 想让路也可以不让：强制开攒一攒 / 关掉自动让路]")
         code, d = await set_config(s, hdr, compat={"force_gather": True})
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G2, B, "强制第一句", at_bot=True)
         await asyncio.sleep(0.6)
         await qq.say(G2, B, "强制第二句")
@@ -1507,16 +1543,16 @@ async def main():
         )
         tail = log_text()[log_text().find("第二轮b") :]
         check(
-            "angel_heart → 攒一攒、群聊节奏、省 token 的拦截" in tail
-            and "reply_merge → 攒一攒" in tail,
+            "angel_heart → 等他说完再回、群聊节奏、省 token 的拦截" in tail
+            and "reply_merge → 等他说完再回" in tail,
             "日志写明让了哪几块",
             [x for x in tail.splitlines() if "兼容" in x][-2:],
         )
         said, chats, ks = await turn(qq, G1, ADMIN, "/活人感")
         check(
             said
-            and "因为装了 angel_heart，" in said[-1]
-            and "省 token 的拦截已让路" in said[-1]
+            and "装了 angel_heart：" in said[-1]
+            and "省 token 的拦截停用了（交给它）" in said[-1]
             and "只记账、不拦" in said[-1],
             "/活人感 写明让了哪几块",
             said,
@@ -1594,7 +1630,7 @@ async def main():
         G5, G6, G7, G8, G9 = 7005, 7006, 7007, 7008, 7009
 
         print("\n[6a 群里引用：默认 smart（AstrBot 开了引用回复才管）]")
-        t0 = time.time()
+        t0 = wall()
         await qq.say_private(A, "SEGS 私聊一下")
         got = await qq.wait_n(P, t0, 3)
         # （改测试：B10 起「段尾句号 / 句首孤立冒号去掉」（send.trim_period）默认开：每段末尾的「。」去掉，「！」留着）
@@ -1610,7 +1646,7 @@ async def main():
             got and got[-1][2] - got[0][2] < 1.5,
             f"打字节奏关着（默认）：三段之间只有 AstrBot 自己的间隔（{round(got[-1][2] - got[0][2], 2) if got else '-'} 秒）",
         )
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G5, A, "SEGS 一来一回", at_bot=True)
         got = await qq.wait_n(G5, t0, 3)
         check(
@@ -1618,7 +1654,7 @@ async def main():
             "群里只有一个人、找她那条之后没人说话（一来一回）：不挂引用",
             [(x[1], qq.reply_of(x[3])) for x in got],
         )
-        t0 = time.time()
+        t0 = wall()
         m_ask = await qq.say(G5, A, "SLOW 有人插话", at_bot=True)
         await asyncio.sleep(1.0)
         await qq.say(G5, C, "我路过看看热闹")
@@ -1629,7 +1665,7 @@ async def main():
             [(x[1], qq.reply_of(x[3])) for x in got],
         )
         await asyncio.sleep(1.0)
-        t0 = time.time()
+        t0 = wall()
         m_a = await qq.say(G6, A, "SLOW MENTION 先问一个", at_bot=True)
         await asyncio.sleep(0.5)
         m_b = await qq.say(G6, B, "我也问一下这个", at_bot=True)
@@ -1668,7 +1704,7 @@ async def main():
         )
         await turn(qq, G7, A, "热身一下", at_bot=True)
         await asyncio.sleep(1.0)
-        nc, t0 = len(chat_calls), time.time()
+        nc, t0 = len(chat_calls), wall()
         m_q = await qq.say(G7, A, "问个正事呀", at_bot=True)
         await asyncio.sleep(0.4)
         # （改测试：B7 起「别人刚 @ 了他」的人接着说算在回那个人、不挑着接。下面要小李说一句没点名的闲聊让她挑着接，
@@ -1693,7 +1729,7 @@ async def main():
             ),
         )
         await asyncio.sleep(1.0)
-        nk, t0 = len(kinds()), time.time()
+        nk, t0 = len(kinds()), wall()
         await qq.say(G7, B, "今天天气真不错")
         got = await qq.wait_n(G7, t0, 1, timeout=12)
         ks = kinds_since(nk)
@@ -1703,7 +1739,7 @@ async def main():
             (ks, [(x[1], qq.reply_of(x[3])) for x in got]),
         )
         await set_config(s, hdr, compat=COMPAT, send={"quote_mode": "off"})
-        t0 = time.time()
+        t0 = wall()
         m = await qq.say(G5, A, "SEGS 不管引用", at_bot=True)
         got = await qq.wait_n(G5, t0, 3)
         check(
@@ -1714,18 +1750,19 @@ async def main():
 
         print("\n[6b 打字节奏（开）]")
         await set_config(s, hdr, compat=COMPAT, send={"typing_human": True})
-        nc, t0 = len(chat_calls), time.time()
+        nc, t0 = len(chat_calls), wall()
         await qq.say_private(A, "SEGS 打字")
         got = await qq.wait_n(P, t0, 3, timeout=30)
         t_llm = chat_calls[nc]["t"] if len(chat_calls) > nc else t0
         gaps = [round(got[i + 1][2] - got[i][2], 2) for i in range(len(got) - 1)]
         first = round(got[0][2] - t_llm, 2) if got else 0
         # 第一段 8 个字、第二段 10 个字、第三段 7 个字；每秒 2.5 字 ±20%；第一段先读 0.6 秒
+        # （12-02）上限各放宽到 +2 秒：机器一忙、AstrBot 发一段慢 0.2 秒就会擦着上限挂（12-02 实测 5.98 > 5.8）；下限不动，照样核「按字数在打」
         check(
             len(got) == 3
-            and 0.6 + 8 / 3.0 - 0.3 <= first <= 0.6 + 8 / 2.0 + 1.2
-            and 10 / 3.0 - 0.2 <= gaps[0] <= 10 / 2.0 + 0.8
-            and 7 / 3.0 - 0.2 <= gaps[1] <= 7 / 2.0 + 0.8,
+            and 0.6 + 8 / 3.0 - 0.3 <= first <= 0.6 + 8 / 2.0 + 2.0
+            and 10 / 3.0 - 0.2 <= gaps[0] <= 10 / 2.0 + 2.0
+            and 7 / 3.0 - 0.2 <= gaps[1] <= 7 / 2.0 + 2.0,
             f"每段按字数「打」：第一段 {first} 秒（读 0.6 + 打 2.7~4）、之后 {gaps} 秒（4 秒左右、2.8 秒左右；AstrBot 的间隔算在里面）",
             (first, gaps),
         )
@@ -1743,7 +1780,7 @@ async def main():
             compat=COMPAT,
             send={"typing_human": True, "typing_brake": True, "halt": False},
         )
-        nc, t0 = len(chat_calls), time.time()
+        nc, t0 = len(chat_calls), wall()
         await qq.say_private(A, "BRAKE 讲个长的")
         got = await qq.wait_n(P, t0, 1, timeout=20)
         await qq.say_private(A, "那我换个问题问你")
@@ -1776,7 +1813,7 @@ async def main():
             )
         check("[刹车]" in log_text(), "日志里有 [刹车]")
         await asyncio.sleep(2.0)
-        t0 = time.time()
+        t0 = wall()
         await qq.say_private(A, "BRAKE 再讲一个")
         got = await qq.wait_n(P, t0, 1, timeout=20)
         await qq.say_private(A, "哈哈哈哈")
@@ -1789,7 +1826,7 @@ async def main():
             sent,
         )
         await asyncio.sleep(3.0)
-        t0 = time.time()
+        t0 = wall()
         m_rc = await qq.say_private(A, "BRAKE 撤回测试")
         got = await qq.wait_n(P, t0, 1, timeout=20)
         await qq.recall(m_rc, A)
@@ -1800,7 +1837,7 @@ async def main():
             "他把她在回的那句撤回了：后面的不发了（撤回不算他又说了一句，也不会再回）",
             sent,
         )
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G8, A, "BRAKE 群里讲", at_bot=True)
         got = await qq.wait_n(G8, t0, 1, timeout=20)
         await qq.say(G8, A, "算了")
@@ -1813,7 +1850,7 @@ async def main():
             "群里他说「算了」（没 @ 她）：后面的不发了",
             sent,
         )
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G9, B, "BRAKE 刷屏", at_bot=True)
         got = await qq.wait_n(G9, t0, 1, timeout=20)
         for i, u in enumerate((A, C, AI, 30004, 30005)):
@@ -1846,8 +1883,8 @@ async def main():
         )
         said, _, _ = await turn(qq, G1, ADMIN, "/活人感")
         check(
-            said and "发消息" in said[0] and "打字刹车开" in said[0],
-            "/活人感 里有发消息这一行",
+            said and "分段和引用" in said[0] and "打字刹车开" in said[0],
+            "/活人感 里有分段和引用（以前叫发消息）这一行",
             said,
         )
 
@@ -1856,7 +1893,7 @@ async def main():
         code, st0 = await api_get(s, hdr)
         td0 = (st0.get("send") or {}).get("today") or {}
         await asyncio.sleep(2.0)
-        t0 = time.time()
+        t0 = wall()
         m_h = await qq.say_private(A, "BRAKE 叫停撤回")
         got = await qq.wait_n(P, t0, 1, timeout=20)
         await qq.recall(m_h, A)
@@ -1868,7 +1905,7 @@ async def main():
             sent,
         )
         G10 = 7010
-        t0 = time.time()
+        t0 = wall()
         await qq.say(G10, A, "BRAKE 群里叫停", at_bot=True)
         got = await qq.wait_n(G10, t0, 1, timeout=20)
         await qq.say(G10, A, "算了")
@@ -1882,7 +1919,7 @@ async def main():
             sent,
         )
         await asyncio.sleep(2.0)
-        nc, t0 = len(chat_calls), time.time()
+        nc, t0 = len(chat_calls), wall()
         await qq.say_private(A, "BRAKE 只是补一句")
         got = await qq.wait_n(P, t0, 1, timeout=20)
         await qq.say_private(A, "那我换个问题问你")
@@ -1897,7 +1934,7 @@ async def main():
         )
         await asyncio.sleep(2.0)
         await set_config(s, hdr, compat=COMPAT)  # 打字节奏也关：AstrBot 原来的分段间隔
-        t0 = time.time()
+        t0 = wall()
         m_e = await qq.say_private(A, "SLOW BRAKE 还没说就撤回")
         await asyncio.sleep(2.5)  # 攒一攒等完了、模型在想（假模型这句要想 4 秒）
         await qq.recall(m_e, A)
@@ -1905,7 +1942,7 @@ async def main():
         sent = [x[1] for x in qq.sent if x[0] == P and x[2] >= t0]
         check(not sent, "模型还在想、一段都没发他就撤回了：一段都不发", sent)
         nc = len(chat_calls)
-        t1 = time.time()
+        t1 = wall()
         await qq.say_private(A, "我们接着聊别的")
         await qq.wait_sent(P, t1, timeout=15)
         await asyncio.sleep(0.8)
@@ -1932,7 +1969,7 @@ async def main():
             s, hdr, compat=COMPAT, send={"typing_human": True, "halt": False}
         )
         await asyncio.sleep(1.0)
-        t0 = time.time()
+        t0 = wall()
         m_o = await qq.say_private(A, "BRAKE 叫停关了")
         got = await qq.wait_n(P, t0, 1, timeout=20)
         await qq.recall(m_o, A)
@@ -1951,7 +1988,7 @@ async def main():
         await asyncio.sleep(1.0)
         code, st1 = await api_get(s, hdr)
         td1 = (st1.get("send") or {}).get("today") or {}
-        t0 = time.time()
+        t0 = wall()
         m_b = await qq.say_private(A, "BRAKE 两个都开")
         got = await qq.wait_n(P, t0, 1, timeout=20)
         await qq.recall(m_b, A)
@@ -1981,8 +2018,8 @@ async def main():
         )
         said, _, _ = await turn(qq, G1, ADMIN, "/活人感")
         check(
-            said and "叫停" in said[0] and "接话打分（影子" in said[0],
-            "/活人感 里有叫停几次、接话打分这一行",
+            said and "叫停" in said[0] and "接话打分（影子" not in said[0],
+            "/活人感 里有叫停几次；接话打分（实验功能）默认影子时不显示那一行（v0.7.0 十.7）",
             said,
         )
         text = log_text()
@@ -1996,7 +2033,7 @@ async def main():
 
         async def preset_run(gid):
             """@ 它一次，然后同一个人不 @ 接着说 5 句（每句都很明显在接它的话）→ (它回了几句, 记下的 kind)"""
-            t0, nk = time.time(), len(kinds())
+            t0, nk = wall(), len(kinds())
             await turn(qq, gid, A, "档位测试在吗", at_bot=True)
             for line in ("你刚才说的啥意思", "你再说说你的看法呢", "那你觉得明天会下雨吗", "你还在吗", "你怎么不说话了呀"):
                 await turn(qq, gid, A, line, expect=False, quiet=7.0)
@@ -2087,7 +2124,7 @@ async def main():
         code, st = await api_get(s, hdr)
         check(((st.get("rhythm") or {}).get("today") or {}).get("quiet", 0) >= 2, "面板「群聊节奏」：今天因为免打扰没接 / 没说几次", (st.get("rhythm") or {}).get("today"))
         PQ = -A
-        t0 = time.time()
+        t0 = wall()
         await qq.say_private(A, "免打扰时私聊在吗")
         got = await qq.wait_sent(PQ, t0, timeout=15)
         check(got, "私聊不受免打扰影响：照回", got)
@@ -2136,33 +2173,33 @@ async def main():
         s = aiohttp.ClientSession()
         tail = log_text()[log_text().find("第四轮") :]
         sc_lines = [x for x in tail.splitlines() if "[活人感] [自检]" in x]
-        # （改测试：B7 起 AstrBot 默认开着的「只 @ 也等」算冲突；B10 起新装默认「自己分段」，第 6 段又打开了 AstrBot 的分段回复，
-        # 两边都开算冲突（设计如此）。所以现在是 3 项：主动回复 + 只 @ 也等 + 两边都分段）
+        # （改测试：v0.7.0 统一做法十.1 起主动回复是「建议」（会重复、是自己打开的）；只 @ 也等、两边都分段（活人感已经自动停用自己的）
+        # 是「提示」，不一条条写进日志）
         check(
-            any("3 项冲突" in x for x in sc_lines)
+            any("0 项冲突" in x and "项建议" in x and "项提示" in x for x in sc_lines)
             and any(
-                "冲突：AstrBot 自带的「主动回复」开着" in x
+                "建议：AstrBot 自带的「主动回复」开着" in x
                 and "回复概率 0.1" in x
-                and "改：AstrBot 配置 → 扩展功能 → 群聊上下文感知 →「主动回复」" in x
+                and "改：配置文件 → 扩展功能 → 群聊上下文感知 →「主动回复」" in x  # （v0.7.0 十一.1）WebUI 上真有的叫法
                 for x in sc_lines
             ),
-            "加载时自检：日志里一条一行写出「主动回复」冲突（现在怎样、为什么、在哪改）",
+            "加载时自检：日志里一条一行写出「主动回复」那条建议（现在怎样、为什么、在哪改）",
             sc_lines,
         )
         code, st = await api_get(s, hdr)
         scr = (st.get("alive") or {}).get("selfcheck") or {}
         check(
             code == 200
-            and scr.get("conflicts") == 3
-            and {f.get("id") for f in scr.get("findings") or [] if f.get("level") == "冲突"}
-            == {"active_reply", "empty_wait", "seg_both"},
-            "面板「自检」：主动回复这一项（冲突）在，另外两项是只 @ 也等、两边都分段；也带着建议",
+            and scr.get("conflicts") == 0
+            and "active_reply" in {f.get("id") for f in scr.get("findings") or [] if f.get("level") == "建议"}
+            and {"empty_wait", "seg_both"} <= {f.get("id") for f in scr.get("findings") or [] if f.get("level") == "提示"},
+            "面板 state 的 selfcheck：主动回复这一项（建议）在，只 @ 也等、两边都分段是提示",
             scr,
         )
         said, chats, _ = await turn(qq, G1, ADMIN, "/活人感 自检")
         check(
             said and "主动回复" in said[0] and "改：" in said[0] and "只读" in said[0] and not chats,
-            "QQ 里发「/活人感 自检」：回话里写了冲突、为什么、怎么改",
+            "QQ 里发「/活人感 自检」：回话里写了主动回复那一条、为什么、怎么改",
             said,
         )
         code, d = await api_post(s, hdr, {"m": "alive", "op": "selfcheck"})

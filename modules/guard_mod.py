@@ -1037,7 +1037,7 @@ class GuardMod:
             logger.info(f"{TAG} 复读：跟她刚发过的几乎一样（{self._shown(event, body, 20)!r}），私聊照发（私聊不回比重复更糟）")
             return False
         if not sought:
-            why = "她自己挑着接的：不发、不补调"
+            why = "她自己插话的：不发、不补调"
         elif self._on("rescue_empty"):
             why = "补调也没换成别的：不发"
         else:
@@ -1380,7 +1380,7 @@ class GuardMod:
         if self.notify_day.get("day") != day:
             self.notify_day = {"day": day, "n": 0}
         if int(self.notify_day.get("n") or 0) >= NOTIFY_DAY_MAX:
-            self._say_once("day_max", f"今天已经私信了 {NOTIFY_DAY_MAX} 条报错提醒：今天不再发（面板「兜底」照样记）")
+            self._say_once("day_max", f"今天已经私信了 {NOTIFY_DAY_MAX} 条报错提醒：今天不再发（面板「发出去前检查」照样记）")
             return ""
         admins = self.admin_qq(event)
         if not admins:

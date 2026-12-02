@@ -15,6 +15,10 @@
     （4.30 在消息入口那道闸拦；4.29.4 运行中追加只并同一个人，在等待那一步拦）
   F 5 分钟总闸（B8）：同一个群 5 分钟里她说够 5 句 → 不再接话；@ 照回
   G 群里没人找她的那一轮模型空回（复查 S4）：不补调、不发；私聊空回照补
+  I （v0.7.0 统一做法十一.3）面板改配置 op set_conf：插件没重载（开机那一行没再出现、内存里那份自检结果还是同一份）、配置文件和 WebUI 读配置的
+    接口拿到的都是新值、日志记了改了什么；白名单外的回一句人话；撤销改回去
+  J （十一.4）「这一阵」：先别主动说话（按 ref 设：这个群不接话、@ 照回、别的群照常；原群号被拒；存档里没有原群号；重载插件以后还在；
+    撤销以后恢复接话）、临时档位来回一趟、临时免打扰（所有群：不 @ 不接、@ 照回；撤销恢复）；日志里有打码的 [这一阵]
   B 面板接口 state / doctor / spend / export：都能返回；不带 full=1 时没有测试号码、名字、群名（full=1 才有原名）
   Z 日志里没有本插件的报错堆栈；隐私守护：本插件的日志、面板四个接口、指令回复里没有测试用的号码、名字、群名
 用法：python tests/e2e_more.py [插件目录 默认上一层] [--keep] [--alone（这个脚本不装兄弟插件，忽略）]
@@ -60,12 +64,13 @@ V430 = AB_VER.startswith("4.30")
 
 # 编的号码（5 位）和名字；群带群名（群名也不能进日志 / 面板）
 SELF, A, B, C, OWNER, FAKE, ADMIN = 99999, 30011, 30012, 30013, 30014, 30015, 30019
-G1, G2, G3, G4, G5, G6 = 7101, 7102, 7103, 7104, 7105, 7106
+G1, G2, G3, G4, G5, G6, G7, G8 = 7101, 7102, 7103, 7104, 7105, 7106, 7107, 7108
 NAMES = {SELF: "大头鲢", A: "阿木", B: "小橙", C: "老周", OWNER: "大熊", FAKE: "小鹿", ADMIN: "柚子"}
 CARDS = {FAKE: "群主"}  # 名片改成「群主」的普通群友（冒充）
 ROLES = {OWNER: "owner"}
-GROUP_NAMES = {G1: "火锅研究三班", G2: "周末羽毛球队", G3: "楼下奶茶群", G4: "考研互助二组", G5: "猫咪交流群", G6: "夜跑打卡群"}
-GUARD_NUMS = (SELF, A, B, C, OWNER, FAKE, ADMIN, G1, G2, G3, G4, G5, G6)
+GROUP_NAMES = {G1: "火锅研究三班", G2: "周末羽毛球队", G3: "楼下奶茶群", G4: "考研互助二组", G5: "猫咪交流群", G6: "夜跑打卡群",
+               G7: "桌游周末局", G8: "露营装备群"}
+GUARD_NUMS = (SELF, A, B, C, OWNER, FAKE, ADMIN, G1, G2, G3, G4, G5, G6, G7, G8)
 GUARD_NAMES = tuple(NAMES[x] for x in (A, B, C, OWNER, FAKE, ADMIN)) + tuple(GROUP_NAMES.values())
 RES = []
 
@@ -290,7 +295,9 @@ CUSTOM_RHYTHM = {"reply_prob": 0.0, "probe_prob": 0.0, "exit_line_prob": 0.0, "m
 
 def plugin_conf(**groups):
     schema = json.loads((PLUGIN_SRC / "_conf_schema.json").read_text(encoding="utf-8"))
-    c = {g: {k: v.get("default") for k, v in (gv.get("items") or {}).items()} for g, gv in schema.items()}
+    # （v0.7.0）最外层多了「还要调别的」（show_section，不是分组）：照它自己的默认值
+    c = {g: ({k: v.get("default") for k, v in (gv.get("items") or {}).items()} if gv.get("type") == "object" else gv.get("default"))
+         for g, gv in schema.items()}
     for src in (BASE, groups):
         for g, v in src.items():
             c.setdefault(g, {}).update(v)
@@ -590,6 +597,155 @@ async def part_unsought_empty(qq, s, hdr):
     check(got and "补救：" in got[0][1] and len(rescue_calls) == nr + 1, "私聊空回：照旧补调一次、发补到的那句", [x[1] for x in got])
 
 
+async def part_fresh(qq, s, hdr):
+    """（v0.7.0 统一做法十.1 目标）刚装好（AstrBot 出厂设置 + 插件默认配置，只配了 QQ 和一个模型）：体检没有要处理、没有建议"""
+    print("\n[0b 刚装好的体检：没有要处理、没有建议（十.1）；提示照列]")
+    code, dc = await api_get(s, hdr, "doctor?refresh=1")
+    dd = dc.get("data") or {}
+    items = dd.get("items") or []
+    bad = [(x.get("id"), x.get("status"), x.get("title")) for x in items if x.get("status") in ("error", "warn")]
+    infos = [x.get("title") for x in items if x.get("status") == "info"]
+    print(f"  （刚装好的提示 {len(infos)} 条：{'；'.join(infos)}）")
+    check(code == 200 and items and not bad and dd.get("headline") == "正常" and (dd.get("summary") or {}).get("info", 0) >= 1,
+          f"刚装好：没有要处理、没有建议，最上面那句话是「正常」（{len(infos)} 条提示，「只 @ 机器人是否触发等待」在里面）", bad or dd.get("headline"))
+    check(any("只 @ 机器人是否触发等待" in str(t) for t in infos), "「只 @ 机器人是否触发等待」（AstrBot 默认开）报的是提示，建议关掉自带的", infos)
+    noref = [x.get("id") for x in items if x.get("ref") and not x.get("go")]
+    first = [x.get("id") for x in items if x.get("first")]
+    mj = next((x for x in items if x.get("id") == "model.judge"), {})
+    ew = next((x for x in items if str(x.get("id", "")).startswith("astrbot.empty_wait")), {})
+    check(items and not noref and sorted(first) == sorted([mj.get("id"), ew.get("id")]) and (mj.get("go") or {}).get("kind") == "conf"
+          and mj["go"].get("special") == "select_provider" and any(m.get("id") == "fake" for m in dd.get("models") or [])
+          and (ew.get("go") or {}).get("kind") == "link" and ew["go"].get("hash") == "/config",
+          "（v0.7.0 十一.2）每一条有 ref 的都带「去改」；新手先做的两条：接话判断没另选模型（面板就地画选模型的下拉，带 models）、"
+          "「只 @ 机器人是否触发等待」（复制直达地址 #/config + 点法）", (noref, first, mj.get("go"), ew.get("go")))
+    w = str(ew.get("where") or "")
+    check(("更多配置" in w) == V430 and w.startswith("配置文件 → 平台与消息 → 基本"),
+          f"「去哪改」只写这一版 AstrBot 的点法（{AB_VER}：{'4.30 收在「更多配置」里' if V430 else '4.29.4 直接在「基本」里'}）", w)
+
+
+async def part_conf(qq, s, hdr):
+    print("\n[I 面板改配置（set_conf：save_config，不重载插件）]")
+    cfg_file = ROOT / "data" / "config" / f"{PNAME}_config.json"
+    n_boot = log_text().count("[活人感] v")
+    _, st0 = await api_get(s, hdr, "state")
+    sc0 = (((st0.get("data") or {}).get("alive") or {}).get("selfcheck") or {}).get("at")  # 这个实例开机时自检的时间（只在内存里）
+    code, d = await api_post(s, hdr, {"op": "set_conf", "key": "rhythm.judge_daily_max", "value": 77})
+    dd = d.get("data") or {}
+    check(code == 200 and d.get("status") == "ok" and str(dd.get("msg", "")).startswith("改好了：「接话：每天最多让模型判断几次」300 → 77")
+          and dd.get("undo") == {"op": "set_conf", "key": "rhythm.judge_daily_max", "value": 300} and dd.get("alive"),
+          "POST action op=set_conf：改好了（回执写原来是多少、带撤销），回的就是新的 state", str(d)[:300])
+    await asyncio.sleep(1.5 * SLOW)
+    try:
+        on_disk = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+    except Exception as e:  # noqa: BLE001
+        on_disk = {"err": repr(e)}
+    check((on_disk.get("rhythm") or {}).get("judge_daily_max") == 77,
+          "配置文件 data/config/<插件名>_config.json 里是新值（AstrBot 自己的 save_config 写的）", str(on_disk.get("rhythm"))[:200])
+    async with s.get(f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/config", headers=hdr, params={"plugin_id": PNAME}) as r:
+        wd, wcode = await r.json(content_type=None), r.status
+    wcfg = ((wd or {}).get("data") or {}).get("config") or {}
+    check(wcode == 200 and (wcfg.get("rhythm") or {}).get("judge_daily_max") == 77,
+          "WebUI 读本插件配置的接口（配置弹窗打开时读的就是它）拿到的也是新值", (wcode, str(wd)[:300]))
+    _, st1 = await api_get(s, hdr, "state")
+    sc1 = (((st1.get("data") or {}).get("alive") or {}).get("selfcheck") or {}).get("at")
+    check(log_text().count("[活人感] v") == n_boot and sc0 and sc1 == sc0,
+          "插件没重载：开机那一行没再出现，内存里那份自检结果还是同一份（同一个实例）", (log_text().count("[活人感] v"), n_boot, sc0, sc1))
+    check("面板里改了配置「接话：每天最多让模型判断几次」：300 → 77" in plugin_log(), "审计：日志里记了改了什么、原来是什么")
+    code, bad = await api_post(s, hdr, {"op": "set_conf", "key": "rhythm.groups", "value": [str(G1)]})
+    check(bad.get("status") == "error" and "不能在面板里改" in str(bad.get("message")), "白名单外的（群号名单）：不改，回一句人话", bad)
+    code, d = await api_post(s, hdr, dd.get("undo") or {})
+    await asyncio.sleep(1.5 * SLOW)
+    on_disk = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+    check(d.get("status") == "ok" and (on_disk.get("rhythm") or {}).get("judge_daily_max") == 300, "撤销：改回 300", (on_disk.get("rhythm") or {}).get("judge_daily_max"))
+
+
+async def follow(qq, gid, text, timeout=10):
+    """不 @ 接着说一句 → 回了没有"""
+    t = time.time()
+    await qq.say(gid, A, text)
+    got = bool(await qq.wait_n(gid, t, 1, timeout=timeout))
+    await asyncio.sleep(1.0)
+    return got
+
+
+async def at_bot(qq, gid, text):
+    t = time.time()
+    await qq.say(gid, A, text, at_bot=True)
+    got = bool(await qq.wait_n(gid, t, 1))
+    await asyncio.sleep(1.0)
+    return got
+
+
+async def part_hold(qq, s, hdr):
+    print("\n[J 「这一阵」：先别主动说话（按 ref）、临时档位、临时免打扰；重载插件以后还在]")
+    M = pg.masker(ROOT, PLUGIN_SRC)
+    JUDGE["answer"] = "是"
+    ok7 = await at_bot(qq, G7, "这一阵测试在吗")
+    ok8 = await at_bot(qq, G8, "另一个群在吗")
+    _, st = await api_get(s, hdr, "state")
+    sd = st.get("data") or {}
+    seen = {x.get("show"): x.get("ref") for x in sd.get("seen") or []}
+    ref7 = seen.get(M.gid(G7))
+    check(ok7 and ok8 and ref7 and str(G7) not in json.dumps(sd.get("seen"), ensure_ascii=False),
+          "（前提）两个群里 @ 它都回了；面板的选群下拉里有这两个群（只有编号和 ref，没有原群号）", (ok7, ok8, seen))
+    code, d = await api_post(s, hdr, {"op": "hold", "kind": "hush", "scope": f"napcat:{G7}", "hours": 1})
+    check(d.get("status") == "error" and "没有这个群" in str(d.get("message")), "原群号（「平台:群号」）被拒：面板只认 ref", d)
+    code, d = await api_post(s, hdr, {"op": "hold", "kind": "hush", "scope": ref7, "hours": 1})
+    dd = d.get("data") or {}
+    check(d.get("status") == "ok" and str(dd.get("msg", "")).startswith(f"好了：{M.gid(G7)} 先别主动说话，到 ")
+          and (dd.get("holds") or {}).get("n") == 1 and dd.get("undo") == {"op": "unhold", "id": "hush|" + ref7},
+          "hold 先别主动说话（这个群 1 小时）：设上了，「现在临时生效的」列出来、带撤销", str(dd.get("msg"))[:200])
+    no7 = not await follow(qq, G7, "你刚才说的啥意思")
+    yes8 = await follow(qq, G8, "你刚才说的啥意思")
+    at7 = await at_bot(qq, G7, "那 @ 你呢")
+    check(no7 and yes8 and at7, "先别主动说话：这个群不 @ 的接话不接；@ 它照回；别的群照常接话", (no7, yes8, at7))
+    hs = json.loads((ROOT / "data" / "plugin_data" / PNAME / "state.json").read_text(encoding="utf-8")).get("holds")
+    check(hs and ref7 in json.dumps(hs) and str(G7) not in json.dumps(hs), "存档 state.json 的 holds 一节：群键是 ref，没有原群号", hs)
+    n_boot = log_text().count("[活人感] v")
+    async with s.post(f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/{PNAME}/reload", headers=hdr) as r:
+        await r.text()
+    end = time.monotonic() + 30 * SLOW
+    while time.monotonic() < end and log_text().count("[活人感] v") <= n_boot:
+        await asyncio.sleep(0.3)
+    await asyncio.sleep(3 * SLOW)
+    _, st = await api_get(s, hdr, "state")
+    rows = ((st.get("data") or {}).get("holds") or {}).get("rows") or []
+    check(log_text().count("[活人感] v") > n_boot and any(x.get("id") == "hush|" + ref7 for x in rows),
+          "重载插件（跟配置弹窗点保存一样，新的实例读存档）以后：那一条还在", rows[:2])
+    check(not await follow(qq, G7, "重载以后呢你还接吗"), "重载以后：这个群不 @ 的照样不接")
+    code, d = await api_post(s, hdr, {"op": "unhold", "id": "hush|" + ref7})
+    check(d.get("status") == "ok" and str((d.get("data") or {}).get("msg", "")).startswith(f"撤销了：{M.gid(G7)} 先别主动说话"),
+          "unhold：撤销了", d.get("data", {}).get("msg") if isinstance(d.get("data"), dict) else d)
+    back = await at_bot(qq, G7, "撤销以后在吗") and await follow(qq, G7, "那你刚才说的啥意思")
+    check(back, "撤销以后：不 @ 的接话又接了")
+    # 临时档位来回一趟
+    code, d = await api_post(s, hdr, {"op": "hold", "kind": "preset", "scope": ref7, "hours": 1, "preset": "chatty"})
+    _, st = await api_get(s, hdr, "state")
+    g7 = next((g for g in ((st.get("data") or {}).get("rhythm") or {}).get("groups") or [] if g.get("g") == M.gid(G7)), {})
+    check(d.get("status") == "ok" and g7.get("temp") == "话多", "hold 临时档位（这个群「话多」）：各个群那一行标着「临时按话多」", g7)
+    code, d = await api_post(s, hdr, {"op": "unhold", "id": "preset|" + ref7})
+    check(d.get("status") == "ok" and "撤销了" in str((d.get("data") or {}).get("msg")), "临时档位撤销")
+    # 临时免打扰（所有群）
+    code, d = await api_post(s, hdr, {"op": "hold", "kind": "dnd", "hours": 1})
+    _, st = await api_get(s, hdr, "state")
+    q = ((st.get("data") or {}).get("alive") or {}).get("quiet") or {}
+    check(d.get("status") == "ok" and str((d.get("data") or {}).get("msg", "")).startswith("好了：所有群免打扰") and q.get("on") and q.get("temp"),
+          "hold 免打扰（所有群）：面板的免打扰状态开着（写着临时到几点）", q)
+    no8 = not await follow(qq, G8, "免打扰了你还接吗")
+    at8 = await at_bot(qq, G8, "免打扰拦不住 @ 吧")
+    check(no8 and at8, "临时免打扰：不 @ 的不接，@ 照回（「免打扰时被 @ 也不回」关着）", (no8, at8))
+    code, d = await api_post(s, hdr, {"op": "unhold", "id": "dnd|*"})
+    _, st = await api_get(s, hdr, "state")
+    q = ((st.get("data") or {}).get("alive") or {}).get("quiet") or {}
+    check(d.get("status") == "ok" and not q.get("on") and await follow(qq, G8, "撤销了你再说说"), "撤销以后：不在免打扰了，接话又接了")
+    JUDGE["answer"] = "不是"
+    lg = plugin_log()
+    hl = [x for x in lg.splitlines() if "[这一阵]" in x]
+    check(any(f"面板设了「{M.gid(G7)} 先别主动说话」" in x for x in hl) and any("面板撤销了「所有群免打扰」" in x for x in hl)
+          and not any(str(G7) in x or str(G8) in x for x in hl),
+          "日志：设、撤都记了一行 [这一阵]（打码：只有群#编号）", hl[-4:])
+
+
 async def part_panel(qq, s, hdr):
     print("\n[B 面板接口：state / doctor / spend / export（不带 full=1 时打码）]")
     code, st = await api_get(s, hdr, "state")
@@ -597,9 +753,36 @@ async def part_panel(qq, s, hdr):
     check(code == 200 and st.get("status") == "ok" and (sd.get("alive") or {}).get("astrbot", "").startswith(AB_VER[:4]),
           f"state：能返回（AstrBot {(sd.get('alive') or {}).get('astrbot')}）", str(st)[:300])
     code, dc = await api_get(s, hdr, "doctor")
-    check(code == 200 and dc.get("status") == "ok" and (dc.get("data") or {}).get("items"), "doctor：体检结构（items）", str(dc)[:300])
+    dd = dc.get("data") or {}
+    check(code == 200 and dc.get("status") == "ok" and dd.get("items") and set(dd.get("summary") or {}) == {"error", "warn", "info", "ok", "skip"}
+          and isinstance(dd.get("headline"), str) and dd["headline"] and len((dd.get("peers") or {}).get("known") or []) >= 10
+          and "faq" not in dd and "yields" not in dd,
+          "doctor（十.2）：体检结构（items、五级 summary）+ headline（一句话状态）+ peers（认得 / 装了的同类插件）", str(dc)[:300])
     code, sp = await api_get(s, hdr, "spend")
-    check(code == 200 and sp.get("status") == "ok" and (sp.get("data") or {}).get("rows"), "spend：花费页（每种用途一行）", str(sp)[:300])
+    sd_ = sp.get("data") or {}
+    br = sd_.get("brief") or {}
+    check(code == 200 and sp.get("status") == "ok" and sd_.get("rows") and isinstance(br.get("calls"), int) and br.get("cap", 0) > 0
+          and br.get("off") is False and all({"use", "today_text", "tokens_text", "d7_text", "after_cap"} <= set(r) for r in sd_["rows"]),
+          "spend：花费页（每种用途一行）+ 面板外壳要的 brief（额外调模型 n / 上限）和每行 use / today_text / tokens_text / d7_text / after_cap",
+          str(sp)[:300])
+    # （v0.7.0 统一做法十.2）共用的面板外壳是 index.html 旁边的 fishkit_panel.js（相对路径）：从 AstrBot 发页面的那个带 token 的地址拿
+    async with s.get(f"http://127.0.0.1:{DASH_PORT}/api/v1/plugins/{PNAME}/views/panel", headers=hdr) as r:
+        raw = json.dumps(await r.json(content_type=None), ensure_ascii=False)
+    m = re.search(r'(/api/v1/plugins/[^"\s]+?/views/panel/_t/[^"\s/]+/)', raw)
+    page_url = f"http://127.0.0.1:{DASH_PORT}{m.group(1)}" if m else ""
+    html = js = ctype = ""
+    st_html = st_js = 0
+    if page_url:
+        async with s.get(page_url) as r:
+            st_html, html = r.status, await r.text()
+        async with s.get(page_url + "fishkit_panel.js") as r:
+            st_js, js, ctype = r.status, await r.text(), r.headers.get("Content-Type", "")
+    local = (PLUGIN_SRC / "views" / "panel" / "fishkit_panel.js").read_text(encoding="utf-8")
+    check(st_html == 200 and '<script src="fishkit_panel.js"></script>' in html and "FishPanel.mount(" in html and "bridge-sdk.js" in html,
+          "从 AstrBot 的面板地址拿 index.html：200，引着同目录的 fishkit_panel.js、调 FishPanel.mount，AstrBot 插上了桥",
+          (st_html, page_url[-60:], html[:200]))
+    check(st_js == 200 and js == local and "javascript" in ctype,
+          "同一个带 token 的地址拿 fishkit_panel.js（相对路径）：200、内容跟插件里的一模一样、按脚本发", (st_js, ctype, len(js), len(local)))
     async with s.get(f"{API}/export", headers=hdr) as r:
         ctype, ex = r.headers.get("Content-Type", ""), (await r.read()).decode("utf-8", errors="replace")
     check(r.status == 200 and "text/plain" in ctype and "排障信息" in ex, f"export：交出来的是 txt（{ctype}）", ex[:200])
@@ -643,6 +826,7 @@ async def main():
         print(f"[0 装上：AstrBot {AB_VER or '?'}]")
         check("[活人感] v" in log_text() and not mine_tb(log_text()), "AstrBot 起来了、活人感加载了、没有本插件的堆栈",
               log_text()[-800:])
+        await part_fresh(qq, s, hdr)
         code, d = await api_post(s, hdr, {"m": "budget", "do": "full", "hours": -1})
         check(code == 200 and d.get("status") == "ok", "（测试用）省 token「火力全开」一直开着：接话不掷骰子", d)
         await part_poke(qq, s, hdr)
@@ -652,6 +836,8 @@ async def main():
         await part_steer(qq, s, hdr)
         await part_burst(qq, s, hdr)
         await part_unsought_empty(qq, s, hdr)
+        await part_conf(qq, s, hdr)
+        await part_hold(qq, s, hdr)
         await part_panel(qq, s, hdr)
 
         print("\n[Z 收尾：堆栈、隐私守护]")

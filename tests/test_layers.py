@@ -2,14 +2,16 @@
 # -*- coding: utf-8 -*-
 """配置分层（B2：alive-C5 新手只看见 3 项 / alive-ux-07 第一次加载的引导）的单元测试：python tests/test_layers.py [插件目录 默认上一层]
 
-  1 键只增不减：v0.5.3 那 120 个键都还在、没挪组、类型没变（改名 / 挪组 / 换类型 = 老用户的值丢了）；最外层还是 7 个分组、顺序不变
+  1 键只增不减：v0.5.3 那 120 个键都还在、没挪组、类型没变（改名 / 挪组 / 换类型 = 老用户的值丢了）；最外层还是 7 个分组、顺序不变，
+    v0.7.0 在 alive 后面加了「还要调别的」（show_section）；「接话判断用哪个模型」提到最上面（新键，老键留着）
   2 新手默认能看到几项：照 WebUI（两版 AstrBotConfig.vue 的 shouldShowItem / getValueBySelector）和契约检查同样的算法数 ——
-    只有「档位 / 总开关 / 免打扰时段」3 项；‼️ 只有 alive 分组那 1 处
-  3 每项都归了类：新手看得到 / 打开「显示全部分组和高级项」看得到 / 再打开组里的「显示这一组的高级项」才看得到；
-    档位管的 12 项都在最后一种里；全打开时一项不少（没有永远藏着的项）
-  4 condition 只引同层（或「同组键.子键」）、键存在、比较值类型对得上；show_advanced 都是 bool、默认 false、有说明和提示、在那一组最下面
-  5 写法：hint ≤ 120 字（档位那项要列 12 项中文名，例外）、说明和提示里不写版本号、labels 只写短名 + subtitles、选模型的写清「留空 = 用对话模型」
-  6 「哪里不对」：指向高级项的「怎么改」都写了「先打开「显示高级项」」（README 那张表也一样）；默认看得到的不写
+    只有「档位 / 接话判断用哪个模型 / 免打扰时段」3 项；‼️ 只有「档位」那 1 处（v0.7.0 十一.7：「第一次用」挂在默认露出的第一项上）
+  3 每项都归了类（v0.7.0 统一做法十.3）：新手看得到 / 最上面那组「显示高级项」/ 「还要调别的」选那一组看得到 / 再打开组里的「显示高级项」；
+    档位管的 12 项都在最后一种里；挨个选、全打开时一项不少（不在配置页显示的只有定好的 17 项）
+  4 condition 只引同层（或「同组键.子键」）、键存在、比较值类型对得上；show_advanced 都叫「显示高级项」、bool、默认 false、在那一组最下面；
+    「还要调别的」的写法
+  5 写法：hint ≤ 120 字、说明和提示里不写版本号、没有自造词、labels 只写短名 + subtitles、选模型的写清「留空 = 用对话模型」
+  6 常见问题：指向收起来的项的「在哪」都写了先选「还要调别的」/ 先打开「显示高级项」（README 那张表也一样）；默认看得到的不写
   7 时区：quiet_tz 留空时 main.quiet_now 跟 AstrBot 的 timezone；core make_tz("") 还是「服务器时间」；配置的默认值还是 Asia/Shanghai
   8 第一次加载：日志多三行（面板在哪、发「/活人感」、自检结论），存档 meta.welcomed 记下，第二次不再写
   9 契约检查（找得到 ../_fishkit/contract_check.py 才跑）：0 个错误；新手默认能看到 3 项
@@ -35,6 +37,11 @@ sys.path.insert(0, str(d))
 sys.path.insert(1, str(d.parent))
 from core import conf as cf, doctor, quiet as Q, selfcheck as SC  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ 里的小工具
+import where_hook  # noqa: E402  （v0.7.0 统一做法十一.1）跟 main.py 导入时一样挂上 fishkit 的位置表（「去哪改」由它出）
+
+where_hook.hook(SC, d)
+
 RES = []
 
 
@@ -58,7 +65,7 @@ SCHEMA = json.loads((d / "_conf_schema.json").read_text(encoding="utf-8"))
 SA = "show_advanced"
 
 # ═══════════════ 1 键只增不减 ═══════════════
-print("[1 键只增不减：v0.5.3 的 120 个键都在、没挪组、类型没变；最外层 7 个分组]")
+print("[1 键只增不减：v0.5.3 的 120 个键都在、没挪组、类型没变；最外层 7 个分组 + v0.7.0 的「还要调别的」]")
 TYPES = {"b": "bool", "i": "int", "f": "float", "s": "string", "l": "list"}
 V053 = {  # v0.5.3（11-16）的配置：分组 → 「键/类型」
     "alive": "preset/s enabled/b quiet_hours/l quiet_tz/s quiet_at_too/b",
@@ -93,15 +100,23 @@ V053 = {  # v0.5.3（11-16）的配置：分组 → 「键/类型」
 }
 OLD = {(g, kt.split("/")[0]): TYPES[kt.split("/")[1]] for g, s in V053.items() for kt in s.split()}
 check(len(OLD) == 120, f"老键清单本身是 120 个（{len(OLD)}）")
-check(list(SCHEMA) == list(V053), "最外层还是那 7 个分组、顺序不变（alive 第一；最外层没加 show_advanced）", list(SCHEMA))
-check(all(v.get("type") == "object" and isinstance(v.get("items"), dict) for v in SCHEMA.values()), "分组都是 object")
+GROUPS = [g for g, v in SCHEMA.items() if v.get("type") == "object"]
+check(list(SCHEMA) == ["alive", "show_section"] + list(V053)[1:] and GROUPS == list(V053),
+      "最外层：7 个分组顺序不变（alive 第一），alive 后面加了「还要调别的」（show_section，v0.7.0 统一做法十.3）；最外层没加 show_advanced",
+      list(SCHEMA))
+check(all(isinstance(SCHEMA[g].get("items"), dict) for g in GROUPS) and SCHEMA["show_section"].get("type") == "string",
+      "分组都是 object；「还要调别的」是下拉框（string）")
 gone = [f"{g}.{k}" for g, k in OLD if k not in (SCHEMA.get(g) or {}).get("items", {})]
 check(not gone, "v0.5.3 的键一个不少、都还在原来的分组里（不改名、不挪组）", gone)
-moved = [f"{g}.{k}" for g, k in OLD for g2, gv in SCHEMA.items() if g2 != g and k in gv["items"] and (g2, k) not in OLD]
-check(not moved, "老键没有在别的分组里多出一份（挪组 = 老值丢了）", moved)
+# （v0.7.0 十.7）「接话判断用哪个模型」提到最上面：新加 alive.judge_provider_id，老的 rhythm.judge_provider_id 留着（藏起来、照样生效）
+MOVED_UP = {("alive", "judge_provider_id"): ("rhythm", "judge_provider_id")}
+moved = [f"{g2}.{k}" for g, k in OLD for g2 in GROUPS if g2 != g and k in SCHEMA[g2]["items"] and (g2, k) not in OLD
+         and MOVED_UP.get((g2, k)) != (g, k)]
+check(not moved, "老键没有在别的分组里多出一份（挪组 = 老值丢了）；唯一的例外是提到最上面的「接话判断用哪个模型」（老键留着）", moved)
+check(cf.MOVED_UP == {v: k for k, v in MOVED_UP.items()}, "core/conf.MOVED_UP 就是这一项：新位置填了用新的，空着读老位置", cf.MOVED_UP)
 retyped = [f"{g}.{k}" for (g, k), t in OLD.items() if (SCHEMA.get(g) or {}).get("items", {}).get(k, {}).get("type") != t]
 check(not retyped, "老键的类型一个没变（要换类型只能新加一个键）", retyped)
-ALL = {(g, k) for g, gv in SCHEMA.items() for k in gv["items"]}
+ALL = {(g, k) for g in GROUPS for k in SCHEMA[g]["items"]}
 NEW_KEYS = sorted(f"{g}.{k}" for g, k in ALL - set(OLD))
 print(f"  （比 v0.5.3 多的键：{'、'.join(NEW_KEYS)}）")
 check(list(SCHEMA["alive"]["items"])[0] == "preset", "档位还是 alive 分组第一项（整份配置最上面）")
@@ -111,6 +126,7 @@ print("\n[2 新手默认能看到几项：照 WebUI 和契约检查的算法数]
 TYPE_DEFAULT = {"int": 0, "float": 0.0, "bool": False, "string": "", "text": "", "list": [], "file": [],
                 "object": {}, "template_list": [], "dict": {}}
 MISSING = object()
+UI = ("show_advanced", "show_section")  # 只管配置页显示什么的开关：不算「新手能看到的项」
 
 
 def same(a, b):
@@ -192,7 +208,7 @@ def contract_count(items, path="", visible=True, sh=None, ob=None):
             ob.append(p)
         if v.get("type") == "object":
             contract_count(v.get("items") or {}, p + ".", vis, sh, ob)
-        elif vis and k != SA:
+        elif vis and k not in UI:
             sh.append(p)
     return sh, ob
 
@@ -200,80 +216,101 @@ def contract_count(items, path="", visible=True, sh=None, ob=None):
 DEF = defaults(SCHEMA)
 
 
-def with_on(*levels):
-    """默认配置，把这几层的 show_advanced 打开（"alive" = 最上面那个「显示全部分组和高级项」）"""
+def with_on(*levels, section="none"):
+    """默认配置，把这几层的 show_advanced 打开（"alive" = 最上面那组自己的「显示高级项」），「还要调别的」选 section"""
     c = json.loads(json.dumps(DEF))
+    c["show_section"] = section
     for g in levels:
         c[g][SA] = True
     return c
 
 
 def no_sa(refs):
-    return {r for r in refs if r.rpartition(".")[2] != SA}
+    return {r for r in refs if r.rpartition(".")[2] not in UI}
 
 
-NEWBIE = {"alive.preset", "alive.enabled", "alive.quiet_hours"}
+NEWBIE = {"alive.preset", "alive.judge_provider_id", "alive.quiet_hours"}
 s0 = no_sa(shown(DEF))
-check(s0 == NEWBIE, f"WebUI 默认画出来的（不算 show_advanced）只有 {len(s0)} 项：档位 / 总开关 / 免打扰时段", sorted(s0))
+check(s0 == NEWBIE, f"WebUI 默认画出来的（不算两个显示开关）只有 {len(s0)} 项：档位 / 接话判断用哪个模型 / 免打扰时段（v0.7.0 十.3：「开启」收进高级项）",
+      sorted(s0))
 csh, cob = contract_count(SCHEMA)
 check(set(csh) == NEWBIE and len(csh) == 3, f"契约检查的算法数：新手默认能看到 {len(csh)} 项（约定 ≤ 8）", csh)
-check(cob == ["alive"], f"‼️ 只有 1 处：alive 分组本身（「第一次用」那一句；约定 ≤ 3）", cob)
-al = SCHEMA["alive"]
-check(al.get("obvious_hint") is True and all(x in al.get("hint", "") for x in ("第一次用", "档位", "活人感面板", "哪里不对")),
-      "alive 分组的提示：第一次用只调档位、面板在哪、不对劲看「哪里不对」（带 ‼️）", al.get("hint"))
-check(shown(DEF) >= {"alive.show_advanced"} and no_sa(shown(DEF)) == NEWBIE,
-      "「显示全部分组和高级项」自己是看得见的（不然打不开）")
+check(cob == ["alive.preset"], f"‼️ 只有 1 处：「档位」（「第一次用」那一句，挂在默认露出的第一项上；约定 ≤ 3）", cob)
+al, pr = SCHEMA["alive"], SCHEMA["alive"]["items"]["preset"]
+check(pr.get("obvious_hint") is True and not al.get("obvious_hint")
+      and pr.get("hint", "").startswith("管各组里标着「档位管」的 12 项") and all(x in pr.get("hint", "") for x in ("第一次用", "接话判断用哪个模型"))
+      and all(x in al.get("hint", "") for x in ("活人感面板", "扩展功能", "最上面那句话")) and "哪里不对" not in al.get("hint", "") + pr.get("hint", ""),
+      "（v0.7.0 十一.7）「档位」的提示先说这一项管什么、再说第一次用（只调档位、给接话判断选个便宜的，带 ‼️）；"
+      "最上面那组的提示写面板在哪（WebUI 左侧「扩展功能」→「活人感面板」）、不对劲看最上面那句话", (al.get("hint"), pr.get("hint")))
+check(shown(DEF) >= {"alive.show_advanced", "show_section"} and no_sa(shown(DEF)) == NEWBIE,
+      "「显示高级项」「还要调别的」自己是看得见的（不然打不开）")
 
 # ═══════════════ 3 每项都归了类 ═══════════════
-print("\n[3 每项都归了类：常用 / 高级；档位管的都在高级里；新加的默认收着]")
-# 打开最上面的开关以后、组里的开关还关着时看得到的（攒一攒 / 群聊节奏 / 省 token 组里的「常用」）
+print("\n[3 每项都归了类：常用 / 高级；档位管的都在高级里；不显示的只有定好的那几项]")
+# 「还要调别的」选了那一组、组里的开关还关着时看得到的（攒一攒 / 群聊节奏 / 省 token 组里的「常用」）
 GROUP_COMMON = {
     "gather": {"enable", "private", "group", "skip_groups", "hold_phrases", "tail_vague", "tail_ask", "tail_provider_id",
                "typing_wait", "recall_drop"},
-    "rhythm": {"enable", "follow_enable", "ask_model", "judge_provider_id", "rhythm_enable", "exit_line", "line_provider_id",
-               "bot_names", "skip_ai", "groups", "closing_skip", "inner_mode"},
+    "rhythm": {"enable", "follow_enable", "ask_model", "rhythm_enable", "exit_line", "line_provider_id",
+               "bot_names", "skip_ai", "groups", "closing_skip"},
     "budget": {"enable", "never_skip_sought", "free_users"},
 }
-WHOLE = ("guard", "send", "compat")  # 整组收进「显示全部分组和高级项」，组里不再分层
+WHOLE = ("guard", "send", "compat")  # 选了那一组就整组摊开，组里不再分层
+# （v0.7.0 十.3）不在配置页显示的（invisible：键留着、值照样生效）：价格、时区、实验功能（接话打分 6 项）、只为老配置留着的键
+INVIS = {"alive.quiet_tz", "gather.typing_extra_sec", "rhythm.judge_provider_id",
+         "rhythm.inner_mode", "rhythm.inner_threshold", "rhythm.inner_band", "rhythm.inner_growth", "rhythm.inner_growth_cap",
+         "rhythm.inner_log_days", "budget.model_prices", "budget.price_miss", "budget.price_hit", "budget.price_out",
+         "budget.peak_enable", "budget.peak_mult", "budget.peak_hours_utc", "budget.peak_free_days"}
+inv = {f"{g}.{k}" for g, k in ALL if SCHEMA[g]["items"][k].get("invisible")}
+check(inv == INVIS, f"不在配置页显示的就是定好的 {len(INVIS)} 项（价格 8、时区、接话打分 6、老配置留着的 2）", (sorted(inv - INVIS), sorted(INVIS - inv)))
 ALL_REFS = {f"{g}.{k}" for g, k in ALL if k != SA}
-s1 = no_sa(shown(with_on("alive")))
-s2 = no_sa(shown(with_on(*SCHEMA)))
-check(s2 == ALL_REFS, f"开关全打开：{len(ALL_REFS)} 项一项不少（没有永远藏着的）", sorted(ALL_REFS - s2))
-check(no_sa(shown(with_on("gather", "rhythm", "budget"))) == NEWBIE, "只开组里的开关、不开最上面那个：分组照样藏着")
-want1 = NEWBIE | {f"alive.{k}" for k in SCHEMA["alive"]["items"] if k != SA} | {
-    f"{g}.{k}" for g, ks in GROUP_COMMON.items() for k in ks} | {f"{g}.{k}" for g in WHOLE for k in SCHEMA[g]["items"] if k != SA}
-check(s1 == want1, f"打开「显示全部分组和高级项」：多出 alive 的高级项、六个分组和各组的常用项（共 {len(s1)} 项）",
-      (sorted(s1 - want1)[:8], sorted(want1 - s1)[:8]))
+SECTIONS = list(SCHEMA["show_section"]["options"])[1:]
+s2 = set()
+for g in SECTIONS:
+    s2 |= no_sa(shown(with_on(*GROUPS, section=g)))
+check(s2 == ALL_REFS - INVIS, f"挨个选「还要调别的」、开关全打开：{len(ALL_REFS - INVIS)} 项一项不少（除了不显示的那几项，没有永远藏着的）",
+      sorted((ALL_REFS - INVIS) - s2))
+check(no_sa(shown(with_on(*GROUPS))) == NEWBIE | {f"alive.{k}" for k in SCHEMA["alive"]["items"] if k != SA} - INVIS,
+      "「还要调别的」选「不调」：开关全开也只多出最上面那组自己的高级项，别的组一个都不出来")
+for g in SECTIONS:
+    got = no_sa(shown(with_on(section=g))) - NEWBIE
+    others = {r for r in got if not r.startswith(g + ".")}
+    check(not others and got, f"「还要调别的」选「{SCHEMA['show_section']['labels'][SECTIONS.index(g) + 1]}」：只摊开 {g} 这一组（{len(got)} 项）",
+          sorted(others)[:5])
 for g in GROUP_COMMON:
-    got = {r.split(".", 1)[1] for r in s1 if r.startswith(g + ".")}
-    adv = {r.split(".", 1)[1] for r in s2 - s1 if r.startswith(g + ".")}
-    check(got == GROUP_COMMON[g] and adv and got | adv == set(SCHEMA[g]["items"]) - {SA},
-          f"{g}：常用 {len(got)} 项一打开分组就看得到，细项 {len(adv)} 项要再开「显示这一组的高级项」（新加的键要么进细项、要么写进这里的常用表）",
+    got = {r.split(".", 1)[1] for r in no_sa(shown(with_on(section=g))) if r.startswith(g + ".")}
+    adv = {r.split(".", 1)[1] for r in no_sa(shown(with_on(g, section=g))) if r.startswith(g + ".")} - got
+    check(got == GROUP_COMMON[g] and adv and got | adv == set(SCHEMA[g]["items"]) - {SA} - {r.split(".", 1)[1] for r in INVIS if r.startswith(g + ".")},
+          f"{g}：常用 {len(got)} 项一选这一组就看得到，细项 {len(adv)} 项要再开「显示高级项」（新加的键要么进细项、要么写进这里的常用表）",
           (sorted(got ^ GROUP_COMMON[g]), len(adv)))
     bad = [k for k in adv if (SCHEMA[g]["items"][k].get("condition") or {}).get(SA) is not True]
     check(not bad, f"{g} 的细项都挂着同组的 {{\"show_advanced\": true}}", bad)
 for g in WHOLE:
     gv = SCHEMA[g]
-    check(gv.get("condition") == {"alive.show_advanced": True} and gv.get("collapsed") is True
+    check(gv.get("condition") == {"show_section": g} and "collapsed" not in gv
           and not any(SA in (v.get("condition") or {}) for v in gv["items"].values()) and SA not in gv["items"],
-          f"{g}：整组挂「alive.show_advanced」+ 默认折叠（4.30 认，4.29.4 照常展开），组里不再分层")
+          f"{g}：整组挂「还要调别的」=「{g}」、不再默认折叠（选了就该直接摊开），组里不再分层")
 for g in GROUP_COMMON:
     gv = SCHEMA[g]
-    check(gv.get("condition") == {"alive.show_advanced": True} and gv.get("collapsed") is True,
-          f"{g}：分组本身也挂「alive.show_advanced」+ 默认折叠")
+    check(gv.get("condition") == {"show_section": g} and "collapsed" not in gv,
+          f"{g}：分组本身挂「还要调别的」=「{g}」、不再默认折叠")
+s_all = set()
+for g in SECTIONS:
+    s_all |= no_sa(shown(with_on(*GROUPS, section=g))) - no_sa(shown(with_on(section=g)))
 cov = {f"{g}.{k}" for g, k in cf.COVER}
-check(len(cov) == 12 and cov <= s2 - s1, "档位管的 12 项都在最里面一层（要开「显示这一组的高级项」才看得到）", sorted(cov - (s2 - s1)))
+check(len(cov) == 12 and cov <= s_all, "档位管的 12 项都在最里面一层（要开那一组的「显示高级项」才看得到）", sorted(cov - s_all))
 check(not [r for r in cov if SCHEMA[r.split('.')[0]]["items"][r.split('.')[1]].get("obvious_hint")],
       "档位管的项不加 ‼️（12 个 ‼️ 等于没有）")
-new_shown = [r for r in NEW_KEYS if r in s0]
-check(not new_shown, "比 v0.5.3 新加的键默认都收着（新手看到的还是那 3 项）", new_shown)
+new_shown = [r for r in NEW_KEYS if r in s0 and r != "alive.judge_provider_id"]
+check(not new_shown and "alive.judge_provider_id" in s0,
+      "比 v0.5.3 新加的键默认都收着，只有「接话判断用哪个模型」默认露出（v0.7.0 十.7）", new_shown)
 adv_alive = {f"alive.{k}" for k in SCHEMA["alive"]["items"]} - NEWBIE - {"alive.show_advanced"}
-check(adv_alive >= {"alive.quiet_tz", "alive.quiet_at_too", "alive.debug_raw_ids"}
+check(adv_alive >= {"alive.enabled", "alive.quiet_tz", "alive.quiet_at_too", "alive.debug_raw_ids"}
       and all(SCHEMA["alive"]["items"][r.split(".")[1]].get("condition") == {SA: True} for r in adv_alive),
-      "alive 组里：时区、免打扰时被 @ 也不回、排障挂同组的 show_advanced", sorted(adv_alive))
+      "alive 组里：总开关、时区、免打扰时被 @ 也不回、排障挂同组的 show_advanced（总开关收进高级项，十.3）", sorted(adv_alive))
 
-# ═══════════════ 4 condition / show_advanced 的写法 ═══════════════
-print("\n[4 condition 只引同层、键存在；show_advanced 的写法]")
+# ═══════════════ 4 condition / show_advanced / show_section 的写法 ═══════════════
+print("\n[4 condition 只引同层、键存在；show_advanced、「还要调别的」的写法]")
 bad_cond, sas = [], []
 
 
@@ -297,6 +334,8 @@ def walk_cond(items, path):
                     bad_cond.append((p, f"「{ck}」指到了一个分组"))
                 elif node.get("type") == "bool" and not isinstance(cv, bool):
                     bad_cond.append((p, f"「{ck}」是开关，比的值却不是 true / false"))
+                elif node.get("type") == "string" and node.get("options") and cv not in node["options"]:
+                    bad_cond.append((p, f"「{ck}」是下拉框，比的值不在选项里"))
         if k == SA:
             sas.append((p, v))
         if v.get("type") == "object":
@@ -306,56 +345,67 @@ def walk_cond(items, path):
 walk_cond(SCHEMA, "")
 check(not bad_cond, "每个 condition 只引同一层（或「同组键.子键」）、引的键都在、比的值类型对得上（WebUI 用 !== 比）", bad_cond)
 check(sorted(p for p, _ in sas) == ["alive.show_advanced", "budget.show_advanced", "gather.show_advanced", "rhythm.show_advanced"],
-      "show_advanced 有 4 个：alive（管全部分组）+ 攒一攒 / 群聊节奏 / 省 token 组里各一个", [p for p, _ in sas])
+      "show_advanced 有 4 个：最上面那组自己 + 攒一攒 / 群聊节奏 / 省 token 组里各一个", [p for p, _ in sas])
 badsa = [p for p, v in sas if not (v.get("type") == "bool" and v.get("default") is False and v.get("description")
                                     and "关着只是收起来" in v.get("hint", "") and "照样生效" in v.get("hint", "")
                                     and not v.get("obvious_hint") and not v.get("condition"))]
 check(not badsa, "每个 show_advanced：bool、默认 false、有说明、提示写「关着只是收起来：改过的照样生效」、自己不挂条件", badsa)
-check(SCHEMA["alive"]["items"][SA]["description"] == "显示全部分组和高级项"
-      and all(SCHEMA[g]["items"][SA]["description"] == "显示这一组的高级项" for g in GROUP_COMMON),
-      "名字：最上面的叫「显示全部分组和高级项」，组里的叫「显示这一组的高级项」")
-notlast = [g for g in ("alive",) + tuple(GROUP_COMMON) if list(SCHEMA[g]["items"])[-1] != SA]
+check(all(v["description"] == "显示高级项" for _, v in sas), "名字统一叫「显示高级项」（十.3；以前最上面的叫「显示全部分组和高级项」）")
+ss = SCHEMA["show_section"]
+check(ss.get("type") == "string" and ss.get("default") == "none" and ss.get("options") == ["none"] + GROUPS[1:]
+      and ss.get("labels") == ["不调", "等他说完再回", "接话和插话", "花钱和上限", "发出去前检查", "分段和引用", "跟别的插件一起装"]
+      and ss.get("description") == "还要调别的" and ss.get("hint") == "选哪块就只显示哪块；不调 = 收起来，改过的照样生效。"
+      and not ss.get("condition") and not ss.get("invisible"),
+      "「还要调别的」：string、默认「不调」、选项是六个分组（顺序跟配置一样）、labels 用大白话、说明和提示照统一做法十.3", ss)
+notlast = [g for g in GROUPS if g not in WHOLE and list(SCHEMA[g]["items"])[-1] != SA]
 check(not notlast, "show_advanced 都在那一组最下面（组的提示里写的「这组最下面」；以后新加的键放在它前面）", notlast)
-check(all("显示这一组的高级项" in SCHEMA[g].get("hint", "") for g in GROUP_COMMON), "攒一攒 / 群聊节奏 / 省 token 分组的提示里说了细项在哪")
-check("hint" not in {k for gv in SCHEMA.values() for k in gv["items"]}, "没有叫 hint 的配置项（WebUI 会把它当提示藏掉）")
+check(all("显示高级项" in SCHEMA[g].get("hint", "") for g in GROUP_COMMON), "攒一攒 / 群聊节奏 / 省 token 分组的提示里说了细项在哪")
+check("hint" not in {k for g in GROUPS for k in SCHEMA[g]["items"]}, "没有叫 hint 的配置项（WebUI 会把它当提示藏掉）")
 
 # ═══════════════ 5 写法：hint 长度、版本号、labels / subtitles、选模型 ═══════════════
 print("\n[5 写法：hint ≤ 120 字、不写版本号、labels 短名 + subtitles、选模型]")
 long_h = [(p, len(v.get("hint", ""))) for p, v in
-          [(g, gv) for g, gv in SCHEMA.items()] + [(f"{g}.{k}", v) for g, gv in SCHEMA.items() for k, v in gv["items"].items()]
-          if len(v.get("hint", "")) > 120 and p != "alive.preset"]
-check(not long_h, "hint 都不超过 120 字（档位那项要列 12 项中文名，例外；细节写 README）", long_h)
+          [(g, SCHEMA[g]) for g in GROUPS] + [(f"{g}.{k}", v) for g in GROUPS for k, v in SCHEMA[g]["items"].items()]
+          if len(v.get("hint", "")) > 120]
+check(not long_h, "hint 都不超过 120 字（档位那项也砍成一句了；细节写 README）", long_h)
 VER = re.compile(r"v\d+\.\d+")
-texts = [(g, x) for g, gv in SCHEMA.items() for x in (gv.get("description", ""), gv.get("hint", ""))]
-for g, gv in SCHEMA.items():
-    for k, v in gv["items"].items():
+texts = [(g, x) for g in GROUPS for x in (SCHEMA[g].get("description", ""), SCHEMA[g].get("hint", ""))]
+texts += [("show_section", x) for x in [ss.get("description", ""), ss.get("hint", "")] + list(ss.get("labels") or [])]
+for g in GROUPS:
+    for k, v in SCHEMA[g]["items"].items():
         texts += [(f"{g}.{k}", x) for x in [v.get("description", ""), v.get("hint", "")] + list(v.get("labels") or [])
                   + list(v.get("subtitles") or [])]
 ver = [(p, VER.search(x).group(0)) for p, x in texts if VER.search(str(x))]
 check(not ver, "说明、提示、选项里都不写版本号（「v0.3.0」这种写 README / CHANGELOG）", ver[:6])
+WORDS = re.compile("攒一攒|尾巴含糊|兜底|让路|没接管|观望|挑着接|收尾冷却|熔断|显示全部分组|显示这一组")
+jar = [(p, WORDS.search(str(x)).group(0)) for p, x in texts if WORDS.search(str(x))]
+check(not jar, "说明、提示、选项里没有自造词（攒一攒 / 尾巴含糊 / 兜底 / 让路 / 观望 / 挑着接 / 收尾冷却 / 熔断，十.4 换成大白话）", jar[:6])
 for g, k in (("alive", "preset"), ("rhythm", "inner_mode"), ("send", "quote_mode")):
     v = SCHEMA[g]["items"][k]
     lb, st = v.get("labels") or [], v.get("subtitles") or []
     check(len(lb) == len(st) == len(v.get("options") or []) and all(len(x) <= 16 and "：" not in x for x in lb)
           and all(st),
           f"{g}.{k}：labels 只写短名（{'/'.join(lb)}），每个选项一句 subtitles（4.29.1 起显示，老版本不报错）", (lb, st))
-sp = [(f"{g}.{k}", v) for g, gv in SCHEMA.items() for k, v in gv["items"].items() if v.get("_special") == "select_provider"]
+sp = [(f"{g}.{k}", v) for g in GROUPS for k, v in SCHEMA[g]["items"].items()
+      if v.get("_special") == "select_provider" and not v.get("invisible")]
 check(len(sp) >= 3 and all("选个便宜的" in v["description"] and "用对话模型（往往最贵）" in v.get("hint", "") for _, v in sp),
-      f"选模型的 {len(sp)} 项：说明带「选个便宜的」，提示写「留空 = … 用对话模型（往往最贵）」", [p for p, _ in sp])
-oh = [f"{g}.{k}" for g, gv in SCHEMA.items() for k, v in gv["items"].items() if v.get("obvious_hint")]
-check(not oh, "组里的项都不加 ‼️（只给 alive 分组那一句）", oh)
+      f"选模型的 {len(sp)} 项（看得见的）：说明带「选个便宜的」，提示写「留空 = … 用对话模型（往往最贵）」", [p for p, _ in sp])
+oh = [f"{g}.{k}" for g in GROUPS for k, v in SCHEMA[g]["items"].items() if v.get("obvious_hint")]
+check(oh == ["alive.preset"], "组里的项只有「档位」带 ‼️（「第一次用」那一句）", oh)
 
-# ═══════════════ 6 「哪里不对」：指向高级项写「先打开「显示高级项」」 ═══════════════
-print("\n[6 「哪里不对」：指向高级项的「怎么改」都写了「先打开「显示高级项」」]")
+# ═══════════════ 6 常见问题：「改哪项」写清在配置页哪里 ═══════════════
+print("\n[6 常见问题（README 那张表 / 体检里带的那一条）：「改哪项」写清在配置页哪里]")
 ADV = getattr(doctor, "ADV_FIRST", None)
 check(ADV == "先打开「显示高级项」", "core/doctor.py 有 ADV_FIRST = 「先打开「显示高级项」」", ADV)
-ADV = ADV or "先打开「显示高级项」"
-ours = [(e["id"], r, how) for e in doctor.FAQ for r, how in e["fix"] if not r.startswith("astrbot:")]
-need = [(i, r) for i, r, how in ours if r not in s0 and ADV not in how]
-extra = [(i, r) for i, r, how in ours if r in s0 and ADV in how]
-check(ours and not need, f"对照表里指向高级项的 {sum(1 for _, r, _ in ours if r not in s0)} 处，「怎么改」里都写了「{ADV}」", need)
-check(not extra, "默认就看得到的（档位、免打扰时段）不写，免得新手以为要先开开关", extra)
+MARKS = ("（先打开", "「还要调别的」")
+rows_ = doctor.rows(SCHEMA, SC.RULES)
+ours = [(e["id"], x["ref"], x["where"]) for e in rows_ for x in e["fix"] if not x["ref"].startswith("astrbot:")]
+need = [(i, r) for i, r, w in ours if r not in s0 and not any(m in w for m in MARKS)]
+extra = [(i, r) for i, r, w in ours if r in s0 and any(m in w for m in MARKS)]
+check(ours and not need, f"对照表里指向收起来的项的 {sum(1 for _, r, _ in ours if r not in s0)} 处，「在哪」都写了先选「还要调别的」/ 先打开「显示高级项」", need)
+check(not extra, "默认就看得到的（档位、接话判断用哪个模型、免打扰时段）不写，免得新手以为要先开开关", extra)
 check(any(r in s0 for _, r, _ in ours), "对照表里也有新手直接看得到的项（档位）")
+check(not [r for _, r, _ in ours if r in INVIS], "对照表不指向不在配置页显示的项（改不了）", [r for _, r, _ in ours if r in INVIS])
 rd = (d / "README.md").read_text(encoding="utf-8")
 m = re.search(r"\n## (?:[^\w\s]+ )?(?:常见问题|哪里不对 → 改哪项).*?(?=\n## )", rd, re.S)  # （v0.6.0）新模板叫「常见问题」
 sec = m.group(0) if m else ""
@@ -363,16 +413,18 @@ rd_need, rd_extra = [], []
 for ln in sec.splitlines():
     for item in ln.split("<br>"):
         for r in re.findall(r"`([a-z]+\.[a-z_]+)`", item):
-            if r not in s0 and ADV not in item:
+            if r not in s0 and not any(mk in item for mk in MARKS):
                 rd_need.append(r)
-            if r in s0 and ADV in item:
+            if r in s0 and any(mk in item for mk in MARKS):
                 rd_extra.append(r)
-check(sec and not rd_need and not rd_extra, "README「哪里不对 → 改哪项」那张表也一样（同一份数据）", (rd_need, rd_extra))
-check("显示全部分组和高级项" in sec and "显示这一组的高级项" in sec, "README 那一节说了「显示高级项」指的是哪两个开关")
+check(sec and not rd_need and not rd_extra, "README「常见问题」那张表也一样（同一份数据：doctor.table_rows）", (rd_need, rd_extra))
+check(all(x in sec for x in doctor.table_rows(SCHEMA, SC.RULES)), "README 那张表就是 doctor.table_rows 现算的（改了配置说明要重新生成）")
+check("显示全部分组和高级项" not in rd and "显示这一组的高级项" not in rd, "README 里不再有老的两个开关名")
 html = (d / "views" / "panel" / "index.html").read_text(encoding="utf-8")
-check("显示全部分组和高级项" in html and "显示这一组的高级项" in html, "面板「哪里不对」页说了「显示高级项」指的是哪两个开关")
+check("哪里不对" not in html, "面板没有「哪里不对」页签了（十.2：换成 README「常见问题」，体检里有问题的那一条下面直接带对应的那一行）")
 qr = [f for f in SC.check({"platform_settings": {"reply_with_quote": True}}, {"send": True, "quote_mode": "off"}) if f["id"] == "quote_raw"]
-check(qr and "显示全部分组和高级项" in qr[0]["fix"], "自检「引用回复」那条：发消息这组收着，改法里先说打开「显示全部分组和高级项」", qr)
+check(qr and "「还要调别的」选「分段和引用」" in qr[0]["where"] and qr[0]["ref"] == "plugin:send.quote_mode",
+      "自检「引用回复」那条：分段和引用这组收着，去哪改先说「还要调别的」选它（fishkit 的位置表）", qr)
 
 # ═══════════════ 7 时区：留空 = 跟 AstrBot ═══════════════
 print("\n[7 时区：quiet_tz 留空跟 AstrBot 的 timezone；core 的 make_tz(\"\") 不变]")
@@ -438,9 +490,10 @@ async def flow():
         await p.initialize()
         tips = [ln for ln in cap.lines if "[上手]" in ln]
         check(len(tips) == 3, f"第一次加载：日志多了 3 行 [上手]（{len(tips)} 行）", tips)
-        check(len(tips) == 3 and "活人感面板" in tips[0] and "插件" in tips[0] and "/活人感" in tips[1] and "自检结论" in tips[2],
+        check(len(tips) == 3 and "WebUI 左侧「扩展功能」→「活人感面板」" in tips[0] and "/活人感" in tips[1] and "自检结论" in tips[2]
+              and "卡片底部的齿轮" in tips[1],
               "三行：面板在哪、发「/活人感」看状态、自检的结论", tips)
-        check(any("显示全部分组和高级项" in x and "三项" in x for x in tips), "顺带说了配置页默认只露三项、其余在哪（升级上来的也知道）", tips)
+        check(any("还要调别的" in x and "三项" in x for x in tips), "顺带说了配置页默认只露三项、其余在哪（升级上来的也知道）", tips)
         check(not [x for x in tips if re.search(r"\d{5,}", x)], "引导里没有号码")
         meta = p.store.data.get("meta") or {}
         check(meta.get("welcomed") == main.VERSION, "存档 meta.welcomed 记下了（记的是版本号）", meta)
@@ -469,7 +522,7 @@ async def flow():
         p.config["alive"]["quiet_tz"] = ""
         n0 = len(cap.lines)
         q = p.quiet_now(TS)
-        check(q["tz"] == "北京时间" and any("认不出 AstrBot 配置里的时区" in ln for ln in cap.lines[n0:]),
+        check(q["tz"] == "北京时间" and any("认不出 AstrBot 的时区" in ln for ln in cap.lines[n0:]),
               "AstrBot 的时区认不出：按北京时间算，日志说是 AstrBot 那边的时区", cap.lines[n0:])
         await p.terminate()
         p = None
@@ -526,7 +579,8 @@ else:
     check(not errs, f"契约检查：0 个错误（{len(errs)} 个；v0.6.0 文档阶段把 metadata 的 category 也改好了）", errs[:5] or out[-400:])
     mm = re.search(r"新手默认能看到 (\d+) 项", out)
     check(mm and int(mm.group(1)) == 3, "契约检查数出来：新手默认能看到 3 项", mm.group(0) if mm else out[-300:])
-    warns = [ln for ln in out.splitlines() if ln.startswith("::warning") and "_conf_schema.json" in ln]
+    # 「老叫法」那条（fishkit 1.3.0，统一做法十一.1）先报成提醒，第二阶段改完再升成错误：这里不算它
+    warns = [ln for ln in out.splitlines() if ln.startswith("::warning") and "_conf_schema.json" in ln and "老叫法" not in ln]
     check(all("alive.preset：hint" in ln for ln in warns), "配置那块的提醒只剩「档位的 hint 超 120 字」（单测要它列全 12 项）", warns[:4])
 
 done()

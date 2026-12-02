@@ -30,13 +30,14 @@ import time
 from astrbot.api import logger
 
 from .. import fishkit as fk
+from ..core import selfcheck as SC
 
 TAG = "[额外调用]"
 FEATURES = ("judge", "tail", "line", "rescue")
-NAMES = {"judge": "接话判断", "tail": "尾巴含糊", "line": "冷场 / 收尾", "rescue": "空回救援"}
+NAMES = {"judge": "接话判断", "tail": "话像没说完", "line": "冷场 / 收尾", "rescue": "空回救援"}
 FALLBACK = {  # 到上限 / 停着的时候，这一路退回什么
     "judge": "拿不准的一律当不是、不接",
-    "tail": "尾巴含糊改成固定多等几秒",
+    "tail": "话像没说完时改成固定多等几秒",
     "line": "冷场试探 / 收尾话不说",
     "rescue": "空回不补调（私聊照旧换成一句系统提示）",
 }
@@ -57,7 +58,7 @@ COOL_CAP = 500  # 救援冷却最多记多少个会话
 KINDS = ("ok", "limit", "trip", "timeout", "fail", "skip")
 AFTER = {  # （B13 统一做法四.5）花费页每一行：到上限 / 停着以后，什么不做了、什么照常
     "judge": "到上限以后：拿不准的那几句不问模型、一律不接；分够的照接，被 @ / 私聊照常回",
-    "tail": "到上限以后：尾巴含糊不问模型、固定多等几秒；照常攒、照常回",
+    "tail": "到上限以后：话像没说完时不问模型、固定多等几秒；照常等他说完、照常回",
     "line": "到上限以后：冷场试探 / 收尾话不说；接话、被 @ 照常回",
     "rescue": "到上限以后：空回不补调（私聊照旧换成一句系统提示）；正常的回话照常发",
 }
@@ -269,8 +270,14 @@ class SpendMod:
         self._say(
             feat, "limit:hour" if hour else "limit:day",
             f"{NAMES.get(feat, feat)}：{self._limit_text(feat, why)}，{'这一小时' if hour else '今天'}{FALLBACK.get(feat, '这一路不调')}"
-            + ("" if hour else f"（上限在配置里改；按{self.clock.label()}分天）"),
+            + ("" if hour else f"（上限在配置里改：{self._limit_where(feat)}，面板「体检明细」里也能直接改；按{self.clock.label()}分天）"),
         )
+
+    @staticmethod
+    def _limit_where(feat):
+        """（v0.7.0 十一.1）这一路每天上限是配置里哪一项（fishkit 的位置表：中文名、在哪一组、先开哪个开关）"""
+        g, k, _ = LIMIT_KEYS.get(feat, ("", "", 0))
+        return SC.where_of(f"plugin:{g}.{k}") if g else "配置里"
 
     # ───────── 熔断 ─────────
     def tripped(self, brk):
@@ -674,5 +681,5 @@ class SpendMod:
             "head": f"今天额外花了约 {spent}（只算活人感自己调的模型，不含正常回话）",
             "rows": rows,
             "decision": bool(dec_api),
-            "note": "正常回话（主回复）的钱在「省 token」页：按天 / 按用途 / 缓存命中率 / 花得最多的群和人（打码）",
+            "note": "正常回话（主回复）的钱在面板「省 token」那一块：按天 / 按用途 / 缓存命中率 / 花得最多的群和人（打码）",
         }

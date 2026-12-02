@@ -3,9 +3,10 @@
 """B13（面板：统一骨架 + 体检页 / 花费页 / 哪里不对 + 显示完整号码 + 没回的那几条 + 导出排障信息：alive-ux-02 / alive-ux-14、
 统一做法四.1～四.7）的单元测试：python tests/test_panel.py [插件目录 默认上一层]
 
-  1 面板页：没有外网资源（脚本 / 样式 / 图片 / 字体 / fetch）、没有 localStorage / sessionStorage；别的单测写死的 id / 字都在；
-    统一骨架那几块在（顶栏版本、显示完整号码、几秒前更新、体检条、今天卡片「今天调模型」、体检页、花费页、哪里不对、页脚）；
-    10～20 秒轮询、不在前台暂停、正在填东西不刷、等桥最多 5 秒；内联脚本括号 / 引号配对（node 在就再 node --check）
+  1 面板页（v0.7.0 统一做法十.2）：index.html 只引同目录的共用外壳 fishkit_panel.js（跟 _fishkit/panel_shell.js 逐字节一样）、
+    调 FishPanel.mount；没有外网资源、没有浏览器存储；没有体检 / 花费 / 哪里不对这些页签，「最有用的那一块」= 最近没回的 @ / 私聊，
+    其余是折叠块；省 token 的曲线 / 公式 / 柱状图 / 概率、接话打分默认不显示；给人看的字没有自造词；
+    外壳：10～20 秒轮询、不在前台暂停、正在填东西不刷、等桥最多 5 秒、显示完整号码 5 分钟自动关；脚本括号 / 引号配对
   2 core/trace（纯逻辑，按文件单独加载）：上限、新的在前、同一个人同一处同一个原因 90 秒内合成一行、原话截到 20 字、长数字换成 #、
     真没回 / 不是没回、按原因数、导出那几行不带人 / 群 / 原话；原因码引用的配置项都真的存在
   3 真 FatfishAlive + 假 AstrBot：各拦截点记的原因码 —— 免打扰、4.30 忙时入口、私聊收尾、省 token 跳过、兜底报错（带类别）/
@@ -17,6 +18,11 @@
     reveal / export / tip_off；乱传也不抛
   6 导出：txt 只有结构化的东西（版本、档位、模块、体检、兜底类别、没回的原因码），不带群友原话（前 20 字也不带）、没有号码、名字、编号；
     /活人感 排障：只回一句去面板（AstrBot 管理员 / 群主 / 群管理员；群名片写「群主」不算；30 秒一次）
+  7 （v0.7.0 统一做法十一）「这一阵」op hold / unhold：先别主动说话（当成冷却、拦主动回复和 ask()、@ 照回）、临时档位（单个群盖过所有群、
+    同一个群再设 = 换掉）、临时免打扰（所有群，并进 quiet_now）；只认 ref（原群号回「没有这个群」）、乱填的时长 / 种类回人话、存档里没有原群号、
+    日志打码；新建一个插件实例读同一个数据目录：还在的照样在、过期的没了。面板改配置 op set_conf / conf_ack：只认白名单、按 schema 校验、
+    改完马上生效、回执带撤销、被配置弹窗盖回去时 conf_overridden 列出来、审计日志；doctor 每条有 ref 的都带「去改」（白名单里的画控件、
+    别的给直达地址）；群里的「/活人感 体检」多列 2 条提示（新手先做的在前）、最后一行写面板在哪
 号码都是编的 5 位数，名字是编的；文件里没有 6 位以上的连续数字。"""
 
 import asyncio
@@ -117,53 +123,63 @@ def raw_keys(o):
 
 
 # ═══════════════ 1 面板页 ═══════════════
-print("[1 面板页：没有外网资源、不用浏览器存储、写死的 id / 字都在、统一骨架、轮询]")
+print("[1 面板页（v0.7.0 统一做法十.2：共用的面板外壳 fishkit_panel.js + 本插件的几块）：没有外网资源、不用浏览器存储、骨架、轮询]")
 SVG_NS = "http://www.w3.org/2000/svg"  # 画图用的命名空间字符串（不是资源）
-no_ns = HTML.replace(SVG_NS, "")
-ext = re.findall(r"<(?:script|link|img|iframe|source|video|audio|embed|object)\b[^>]*\b(?:src|href|data)\s*=\s*[\"']?(?:https?:)?//", HTML, re.I)
-check(not ext and "https://" not in no_ns and "http://" not in no_ns and "@import" not in HTML
-      and not re.search(r"url\(\s*[\"']?(?:https?:)?//", HTML) and "fetch(" not in HTML and "XMLHttpRequest" not in HTML
-      and "WebSocket(" not in HTML and "EventSource(" not in HTML,
+SHELL_P = d / "views" / "panel" / "fishkit_panel.js"
+SHELL = SHELL_P.read_text(encoding="utf-8") if SHELL_P.is_file() else ""
+BOTH = HTML + SHELL
+no_ns = BOTH.replace(SVG_NS, "")
+ext = re.findall(r"<(?:script|link|img|iframe|source|video|audio|embed|object)\b[^>]*\b(?:src|href|data)\s*=\s*[\"']?(?:https?:)?//", BOTH, re.I)
+check(not ext and "https://" not in no_ns and "http://" not in no_ns and "@import" not in BOTH
+      and not re.search(r"url\(\s*[\"']?(?:https?:)?//", BOTH) and "fetch(" not in BOTH and "XMLHttpRequest" not in BOTH
+      and "WebSocket(" not in BOTH and "EventSource(" not in BOTH,
       "页面没有外网资源（脚本 / 样式 / 图片 / 字体 / 外网请求）：离线能用，也不会把管理员的 IP 发出去", ext)
-check(not re.search(r"localStorage|sessionStorage|indexedDB|document\.cookie", HTML),
-      "不用浏览器存储（插件页在 sandbox iframe 里一碰就抛）：不记上次的标签页，刷新回到总览")
-check("AstrBotPluginView" in HTML and "<script src" not in HTML.lower(), "只用 AstrBot 注入的桥（window.AstrBotPluginView），脚本都是内联的")
-OLD_IDS = (  # 别的单测写死的（test_alive 1026-1069、test_preset 266-270 / 341-343、test_quiet 154-156、test_selfcheck 286-288、
-             # test_budget2 1011-1013、test_layers 372-373）
-    "总览", "攒一攒", "群聊节奏", "省 token", "兜底", "让路", "o-g-draft", "发消息", "o-s-braked", "o-yield-now", "angel_heart",
-    "g-n-tail", "g-n-typing", "o-s-halted", "g-n-recall", "r-it-recent", "renderInner", "接话打分", 'id="o-preset"',
-    'id="o-preset-rows"', "档位盖住的几项", 'data-tab="f"', "哪里不对", 'id="f-list"', 'id="q-top"', "现在在免打扰", 'id="r-quiet"',
-    'data-tab="c"', 'id="c-run"', 'id="c-list"', 'op: "selfcheck"', 'id="b-more"', "renderMore", "cur.symbol",
-    'cap: "超了每日上限"', "次调用", "显示全部分组和高级项", "显示这一组的高级项",
-)
-check(all(x in HTML for x in OLD_IDS), "别的单测写死的面板 id / 字都还在", [x for x in OLD_IDS if x not in HTML])
-SKELETON = (
-    'id="top-meta"', "AstrBot ", "总开关", 'id="full-sw"', "显示完整号码", 'id="upd"', "秒前更新", 'id="ck-bar"', "体检全过",
-    "项错误", "项警告", 'id="alert-bar"', 'id="o-calls"', "今天调模型", 'data-tab="s"', 'id="s-rows"', "到上限", "7 天", "30 天",
-    "失败 / 熔断", "估算花费", "<footer", "面板只给 AstrBot 管理员看", "号码和群名默认打码", "README", "反馈",
-    "截图前记得关", 'id="o-miss-list"', "最近没回的 @ / 私聊", "卡在", 'id="o-export"', 'download("export"', 'op: "export"',
-    'id="o-export-text"', "readonly", 'apiGet("spend")', 'apiGet("doctor")', 'apiGet("state"', "{ full: 1 }", 'op: "tip_off"',
-    'id="c-ok"', "去哪改", "怎么改", "影响", 'id="o-s-eff"', "没在管", 'id="o-g-plugin"', 'id="o-g-rescue"', 'id="o-g-cats"',
-    "最近 5 分钟说了", "插话过时", "回戳", "跟复读", "观望插话", "为什么等", "a.caps_text", "写错了",
-)
-check(all(x in HTML for x in SKELETON), "统一骨架那几块都在：顶栏（版本 / AstrBot 版本 / 总开关）、显示完整号码、几秒前更新、体检条、今天卡片、"
-      "体检页、花费页、哪里不对、页脚；没回的那几条、导出排障信息；前几批的数据（报错类别、补调、在管 / 没在管、能力那一行、写错的时段…）",
-      [x for x in SKELETON if x not in HTML])
-pm_ = re.search(r"POLL_MS\s*=\s*(\d+)", HTML)
-fm_ = re.search(r"FULL_MS\s*=\s*([\d\s*]+);", HTML)
-check(pm_ and 10000 <= int(pm_.group(1)) <= 20000 and "visibilityState" in HTML and "editing()" in HTML
-      and "visibilitychange" in HTML,
-      "10～20 秒轮询；页面不在前台暂停、回到前台马上刷；正在填东西（输入框 / 文本框）不刷", pm_.group(1) if pm_ else None)
-check(fm_ and eval(fm_.group(1)) == 5 * 60 * 1000 and "fullUntil" in HTML,  # noqa: S307  只算「5 * 60 * 1000」这种字面量
-      "「显示完整号码」5 分钟自动关（不存：刷新就关）", fm_.group(1) if fm_ else None)
-check(re.search(r"i < 50 && !window\.AstrBotPluginView", HTML) and "setTimeout(r, 100)" in HTML
-      and "这个页面要在 AstrBot 的插件页面里打开" in HTML, "等桥最多 5 秒（50 × 100 毫秒），等不到写一句「要在 AstrBot 的插件页面里打开」")
-check('html[data-theme="dark"]' in HTML and ':root:not([data-theme="light"])' in HTML and "prefers-color-scheme: dark" in HTML
-      and re.search(r"body\s*\{[^}]*background:var\(--bg\)", HTML),
-      "深色跟 AstrBot 的主题（bridge 设 data-theme），颜色都是变量；body 有底色")
-check("overflow-x:auto" in HTML and 'class="scroll"' in HTML, "窄屏：表格外面套横向滚动")
-check("navigator.clipboard" not in HTML or ("execCommand" in HTML and 'id="o-export-text"' in HTML and "download(" in HTML),
-      "导出不只靠剪贴板（iframe + http 访问时用不了）：bridge 的 download 下载 txt，退回能选中的文本框")
+check(not re.search(r"localStorage|sessionStorage|indexedDB|document\.cookie", BOTH),
+      "不用浏览器存储（插件页在 sandbox iframe 里一碰就抛）：不记点开了哪块，刷新回到默认")
+srcs = re.findall(r"<script\b[^>]*\bsrc\s*=\s*[\"']([^\"']+)[\"']", HTML, re.I)
+check(srcs == ["fishkit_panel.js"] and SHELL and "AstrBotPluginView" in SHELL and "FishPanel.mount(" in HTML,
+      "index.html 只引同目录的 fishkit_panel.js（相对路径：两个版本都按带 token 的路径发页面），调 FishPanel.mount；桥只用 AstrBotPluginView", srcs)
+MASTER = d.parent / "_fishkit" / "panel_shell.js"
+if MASTER.is_file():
+    check(MASTER.read_bytes() == SHELL_P.read_bytes(), "fishkit_panel.js 跟 _fishkit/panel_shell.js 逐字节一样（插件里不改它）")
+else:
+    print("  （旁边没有 _fishkit 主副本：插件单独的仓库里正常）")
+check(all(f'apiGet("{e}"' in SHELL for e in ("state", "doctor", "spend")) and 'apiPost("action"' in SHELL and "download(" in SHELL,
+      "外壳用 state / doctor / spend / action 四个接口，导出走桥的 download")
+check('name: "活人感"' in HTML and 'repo: "github.com/Vegra85/astrbot_plugin_fatfish_alive"' in HTML and re.search(r"poll:\s*15\b", HTML)
+      and "isState" in HTML and 'endpoint: "export"' in HTML,
+      "FishPanel.mount：中文名、仓库地址、15 秒轮询、action 回的是新 state 就直接画、排查用里导出排障信息（export 接口）")
+check(not re.search(r"data-tab=|哪里不对|>体检<|>花费<", HTML) and "tabs:" not in HTML,
+      "没有「体检 / 花费 / 哪里不对 / 攒一攒 / 群聊节奏 / 省 token」页签：只剩总览（只有总览时外壳不画页签栏）")
+check('main: { title: "最近没回的 @ / 私聊（卡在哪一关）"' in HTML and "renderMiss" in HTML and "卡在「" in HTML and "只看真没回的" in HTML,
+      "「最有用的那一块」= 最近没回的 @ / 私聊（卡在哪一关），能只看真没回的")
+FOLDS = ('key: "groups"', 'key: "gather"', 'key: "rhythm"', 'key: "budget"', 'key: "guard"', 'key: "send"', 'key: "preset"', 'key: "modules"')
+check(all(x in HTML for x in FOLDS) and "debug:" in HTML,
+      "折叠块：各个群现在、等他说完再回、接话和插话、省 token、发出去前检查、分段和引用、档位盖住的几项、各块现在；排查用", [x for x in FOLDS if x not in HTML])
+check(all(x in HTML for x in ("今天回了 ", " 条没回", "现在在免打扰")), "状态块第二行：今天回了几次、几条没回（免打扰时多一句）；额外调模型那一项外壳按 spend 的 brief 自己加")
+check('P.fold("b:more", "看细节：各场合现在回的概率、意愿曲线和公式、每小时花了多少"' in HTML and "curveSvg(d, m)" in HTML and "hoursSvg(d, m)" in HTML,
+      "省 token 的曲线 / 公式 / 每小时柱状图 / 各场合概率：默认不显示，在「省 token」折叠块里再点开「看细节」（十.7）")
+check('P.fold("d:inner", "接话打分（实验功能' in HTML and "renderDebug" in HTML,
+      "接话打分（实验功能）：面板那块默认不显示，收在「排查用」里再点开（十.7）")
+check(all(x in HTML for x in ('m: "rhythm", op: "lurk"', 'm: "rhythm", op: "uncool"', 'm: "budget", do: "full"', 'm: "budget", do: "reset"',
+                              'm: "budget", do: "reset_clear"', 'op: "export"')),
+      "按钮：让一个群不再主动说话 / 清掉「聊完先歇一会儿」、火力全开 / 关掉 / 重新算 / 恢复、在页面里显示排障信息（后端白名单里的老写法照用）")
+WORDS = re.compile("攒一攒|尾巴含糊|兜底|让路|没接管|观望|挑着接|收尾冷却|熔断")
+vis = re.sub(r"//[^\n]*", "", HTML)  # 注释里写的不算（给人看的字没有自造词）
+check(not WORDS.findall(vis.replace('"观望"', "").replace('"收尾冷却"', "")),
+      "面板上给人看的字没有自造词（十.4；后端给的状态名「观望」「收尾冷却」在页面里换成「不主动说话」「聊完先歇一会儿」）", WORDS.findall(vis)[:6])
+check("显示完整号码" in SHELL and "截图前记得关" in SHELL and "秒前更新" in SHELL and "号码和群名默认打码；面板只给 AstrBot 管理员看" in SHELL
+      and "配置：左侧「插件」→「鱼力max · " in SHELL and "卡片底部的齿轮（插件配置）" in SHELL and "常见问题：README「常见问题」" in SHELL,
+      "外壳：顶栏「显示完整号码」「x 秒前更新」、黄条、页脚那几句")
+check("visibilityState" in SHELL and re.search(r"FULL_SEC\s*=\s*5\s*\*\s*60", SHELL) and re.search(r"i\s*<\s*50", SHELL)
+      and re.search(r"Math\.min\(20,\s*Math\.max\(10,", SHELL) and "editing()" in SHELL and "这个页面要在 AstrBot 的插件页面里打开" in SHELL,
+      "外壳：轮询夹到 10～20 秒、标签页不在前台 / 正在填东西不刷、「显示完整号码」5 分钟自动关、等桥最多 5 秒（等不到写一句人话）")
+check('html[data-theme=\\"dark\\"]' in SHELL and "overflow-x:auto" in SHELL.replace(" ", "") and "var(--fp-" in HTML,
+      "颜色跟 html[data-theme=\"dark\"] 走（本插件这几块也只用外壳的颜色变量）；表格外面套横向滚动")
+check("navigator.clipboard" not in HTML and "al-export-show" in HTML and "textarea" in HTML,
+      "导出不靠剪贴板（iframe + http 访问时用不了）：桥的 download 下载 txt，下载不了就在页面里显示、自己选中复制（外壳 1.3.0 的「复制直达地址」先试剪贴板、不行就选中让人按 Ctrl+C，那是外壳的事）")
+check(not re.search(r"\d{6,}", BOTH), "页面里没有 6 位以上的连续数字")
+check(HTML.count("<script") == 2 and "</html>" in HTML.strip()[-10:], "两段 <script>：一段引外壳、一段内联的本插件部分")
 
 
 def js_check(src):
@@ -282,8 +298,9 @@ check(js_check("const a = (x) => `${x.y}个` + /[)(]/g.source; if (b / 2) { c([1
       and js_check("f(1, [2);") != "" and js_check("const s = 'abc;") != "" and js_check("x = `${a`;") != "",
       "粗查本身：对的过、括号对不上 / 字符串没收尾 / 模板没收尾都认得出")
 scripts = [b for a, b in re.findall(r"<script\b([^>]*)>(.*?)</script>", HTML, re.S | re.I) if "src=" not in a.lower() and b.strip()]
+scripts.append(SHELL)  # （v0.7.0）外壳 fishkit_panel.js 也查一遍
 bad_js = [(k, js_check(s)) for k, s in enumerate(scripts, 1) if js_check(s)]
-check(len(scripts) >= 8 and not bad_js, f"{len(scripts)} 段内联脚本：括号 / 引号 / 模板字符串 / 正则都配得上", bad_js)
+check(len(scripts) == 2 and not bad_js, f"{len(scripts)} 段脚本（本插件内联的那段 + 外壳）：括号 / 引号 / 模板字符串 / 正则都配得上", bad_js)
 node = shutil.which("node")
 if node:
     with tempfile.TemporaryDirectory() as td:
@@ -335,12 +352,12 @@ check(r2.counts() == {"gather_merged": 3, "budget_skip": 1} and r2.counts(real_o
 el = TR.export_lines([{"t": 1000, "code": "guard_error", "cat": "quota", "via": "private", "who": "阿木木", "where": "群#abcd",
                        "u": "人#wxyz", "text": "秘密的话", "n": 2}, {"t": 1000, "code": "gather_merged", "via": "at"}],
                      {"quota": "余额不足"}, hm=lambda ts: "10:31")
-check(el and el[0] == "10:31 · 私聊 · 兜底 · guard_error · 类别 余额不足 · ×2" and "不是没回" in el[1]
+check(el and el[0] == "10:31 · 私聊 · 发出去前检查 · guard_error · 类别 余额不足 · ×2" and "不是没回" in el[1]
       and not any(x in "\n".join(el) for x in ("阿木木", "群#", "人#", "秘密")),
       "导出那几行：只有时间、私聊 / @、哪一关、原因码、报错类别 —— 不带人、不带群、不带原话", el)
 cl = TR.count_lines({"quiet": 3, "gather_merged": 5})
-check(cl[0].startswith("攒一攒：") and "（不是没回）" in cl[0] and "（quiet）× 3" in cl[1], "按原因数的那几行：多的在前，写哪一关、原因码", cl)
-refs = [m[2] for m in TR.REASONS.values() if m[2]]
+check(cl[0].startswith("等他说完再回：") and "（不是没回）" in cl[0] and "（quiet）× 3" in cl[1], "按原因数的那几行：多的在前，写哪一关、原因码", cl)
+refs = [m[2] for m in TR.REASONS.values() if m[2].startswith("plugin:")]
 gone = [r for r in refs if r.split(":", 1)[1].partition(".")[2] not in (SCHEMA.get(r.split(":", 1)[1].partition(".")[0]) or {}).get("items", {})]
 check(refs and not gone and all(m[0] in TR.STAGES for m in TR.REASONS.values()) and set(TR.STAGE_NAME) == set(TR.STAGES),
       f"原因码里提到的 {len(refs)} 个配置项都真的存在；每个原因码都有哪一关", gone)
@@ -659,9 +676,13 @@ async def flow():
     rf = next((x for x in tf["rows"] if x["code"] == "quiet"), {})
     check(rf.get("raw_id") == U1 and rf.get("raw_name") == "阿木木" and rf.get("raw_gid") == G1,
           "full=1：同一条里多出 raw_id / raw_name / raw_gid（这次运行里见过的才认得出）", rf)
-    check(tr["reasons"]["quiet"]["where"].startswith("本插件配置 → 总开关 · 档位 · 免打扰 →「免打扰时被 @ 也不回")
-          and tr["reasons"]["budget_skip"]["where"].endswith("（先打开「显示高级项」）"),
-          "每种原因写了去哪改（中文名从 _conf_schema.json 现算，高级项带「先打开「显示高级项」」）", tr["reasons"]["quiet"])
+    check(tr["reasons"]["quiet"]["where"] == "插件卡片上的齿轮 →「档位 · 免打扰 · 接话判断用哪个模型」→「免打扰时被 @ 也不回（默认关）」（先打开这一组的「显示高级项」）"
+          and tr["reasons"]["budget_skip"]["where"].startswith("插件卡片上的齿轮 →「还要调别的」选「花钱和上限」→「有人找它就一定回")
+          and tr["reasons"]["guard_error"]["where"] == "左侧「模型提供商」" and tr["reasons"]["guard_plugin"]["where"] == "数据与日志 →「日志」"
+          and all(r.split(":", 1)[1] in fk.ASTR_WHERE for r in (m[2] for m in TR.REASONS.values()) if r.startswith("astrbot:")),
+          "（v0.7.0 十一.1）每种原因写了去哪改（fishkit 的位置表：本插件配置写「插件卡片上的齿轮 → …」、中文名一字不差、先开哪个开关；"
+          "报错指左侧「模型提供商」、插件报错指日志）",
+          (tr["reasons"]["quiet"]["where"], tr["reasons"]["budget_skip"]["where"], tr["reasons"]["guard_error"]["where"]))
     real_now = sum(int(x["n"]) for x in p.trace.list() if x["real"])
     check(tr["today"] == real_now and p.stats.get("miss", 0) == tr["today"] and tr["cap"] == main.TR.CAP,
           "今天真没回的落盘计数（跟「今天收到几条」一样按天清零）", (tr["today"], real_now))
@@ -711,9 +732,17 @@ async def flow():
           "决策模型那一路单独一行：只记次数，token 和花费写「—（只记次数，拿不到 token 数）」", jd)
     check(all(r.get("after", "").startswith("到上限以后：") for r in rows if r["route"] == "provider")
           and "照常" in jm["after"] and "不含正常回话" in pg.get("head", "") and pg.get("currency", {}).get("symbol")
-          and "省 token" in pg.get("note", ""),
-          "每行写「到上限以后：X 不做了，Y 照常」；表上一句「今天额外花了约 …（只算活人感自己调的模型，不含正常回话）」；主回复的钱指去省 token 页",
+          and any("省 token" in x for x in pg.get("notes") or []) and pg.get("head") in (pg.get("notes") or []),
+          "每行写「到上限以后：X 不做了，Y 照常」；表下面写「今天额外花了约 …（只算活人感自己调的模型，不含正常回话）」、主回复的钱指去「省 token」那一块",
           (pg.get("head"), jm.get("after")))
+    # （v0.7.0 统一做法十.2）面板外壳要的：brief（状态块那一项）、每行 use / today_text / paused / tokens_text / d7_text / after_cap、合计「约 ¥x」
+    br = pg.get("brief") or {}
+    check(br.get("calls") == pg["total"]["used"] and br.get("cap") == pg["total"]["max"] and br.get("off") is False
+          and str(br.get("money", "")).startswith(("¥", "<¥")) and pg.get("money", "").startswith("约 ")
+          and all({"use", "today_text", "paused", "tokens_text", "d7_text", "after_cap"} <= set(r) for r in rows)
+          and jm["today_text"] == "2 / 300" and jm["use"] == "接话判断" and jd["tokens_text"].startswith("—"),
+          "spend 给外壳的：brief（额外调模型 n / 上限、约 ¥x）、每行用途 / 今天次数和上限 / token / 近 7 天 / 到上限以后、合计「约 ¥x」",
+          (br, {k: jm.get(k) for k in ("use", "today_text", "tokens_text", "d7_text")}))
     check(not leaks(pg) and p.spend.days and importlib.import_module(f"{PKG}.modules.spend_mod").KEEP_DAYS >= 30,
           "花费页没有号码、名字；按天的「今天」留够 30 天", leaks(pg)[:4])
     p.spend.trip["line"] = time.time() + 300
@@ -756,8 +785,9 @@ async def flow():
     check(all(x.get("status") == "error" and x.get("message") and "Traceback" not in x["message"] and len(x["message"]) < 80 for x in bads)
           and "不认识的操作" in bads[0]["message"] and "刷新" in bads[0]["message"],
           "白名单外的 / 乱传的：回一句人话（不抛、不带堆栈）", [x.get("message") for x in bads])
-    check({"reveal", "export", "checkup", "selfcheck", "tip_off", "lurk", "uncool"} == set(main.PANEL_OPS),
-          "op 白名单：reveal / export / checkup / selfcheck / tip_off / lurk / uncool", sorted(main.PANEL_OPS))
+    check({"reveal", "export", "checkup", "selfcheck", "tip_off", "lurk", "uncool", "set_conf", "conf_ack", "hold", "unhold"} == set(main.PANEL_OPS),
+          "op 白名单：reveal / export / checkup / selfcheck / tip_off / lurk / uncool + （v0.7.0）set_conf / conf_ack / hold / unhold",
+          sorted(main.PANEL_OPS))
     rv = p.do_action({"op": "reveal", "refs": [gref, "g:" + "z" * 12]})
     check(rv.get("status") == "ok" and (rv["data"].get("ids") or {}) == {gref: G1}, "reveal：发出去过的 ref 取回原号（fk.panel_reveal）", rv)
     xe = p.do_action({"op": "export"})
@@ -769,7 +799,10 @@ async def flow():
     msrc = (d / "main.py").read_text(encoding="utf-8")
     panel_src = "".join(msrc.split(f"def {fn}(", 1)[-1].split("\n    def ", 1)[0] for fn in
                         ("do_action", "spend_page", "export_text", "web_state", "web_spend", "web_export", "trace_state", "_tip_off"))
-    check("save_config" not in panel_src and "config[" not in panel_src, "面板那几条路上没有改配置的代码（四.6：只写去哪改）")
+    conf_src = msrc.split("def _web_conf(", 1)[-1].split("\n    def ", 1)[0]
+    check("save_config" not in panel_src and "config[" not in panel_src and ".save_config(" not in conf_src and "config[" not in conf_src
+          and "self._confedit().set(" in conf_src,
+          "面板那几条路上不直接改配置：改配置只走 fishkit.ConfEdit（白名单 CONF_PANEL、按 schema 校验，十一.3）")
     for k in range(120):
         p.note_miss(Ev("", str(30100 + k), "某人", f"第{k}句"), "budget_skip")
     check(len(p.trace) == main.TR.CAP, f"没回的那几条最多 {main.TR.CAP} 条，多了扔最早的", len(p.trace))
@@ -795,6 +828,199 @@ async def flow():
 
 
 asyncio.run(flow())
+
+async def flow_hold():
+    # ═══════════════ 7 这一阵 / 面板改配置 / 去改 ═══════════════
+    print("\n[7 「这一阵」（hold / unhold）、面板改配置（set_conf / conf_ack）、体检的「去改」（v0.7.0 统一做法十一）]")
+    ctx = FakeCtx()
+    p = make(ctx, rhythm={"ask_model": True})  # 接话判断在用（全新安装的默认）：体检那一条才是「没另选模型」的提示
+    root_ = os.environ["ASTRBOT_ROOT"]
+    await p.initialize()
+    pm = p.mask
+    gk1, gk2 = f"{PID}:{G1}", f"{PID}:{G2}"
+    for e in (Ev(G1, U1, "阿木木", "大家好", at=False), Ev(G2, U2, "小橙子", "在吗", at=False)):
+        await p.on_message(e)
+    st = p.snapshot()
+    seen = {x["show"]: x for x in st.get("seen") or []}
+    ref1, ref2 = (seen.get(pm.gid(G1)) or {}).get("ref"), (seen.get(pm.gid(G2)) or {}).get("ref")
+    check(ref1 and ref2 and ref1 == pm.gref(G1, "aiocqhttp") and not leaks(st["seen"]) and not raw_keys(st["seen"])
+          and st["holds"] == {"rows": [], "n": 0} and st.get("conf_overridden") == [] and isinstance(st.get("at"), int),
+          "state：见过的群（选群下拉，ref 跟「各个群」那一行同一个写法，只有编号）、holds 空的、conf_overridden、服务器时间", st.get("seen"))
+    sfull = p.snapshot(full=True)
+    check({x.get("raw_id") for x in sfull["seen"]} >= {gk1, gk2}, "full=1：见过的群带原来的群键（显示完整号码时用）")
+
+    # ── 先别主动说话 ──
+    n0 = len(CAP.lines)
+    r = p.do_action({"op": "hold", "kind": "hush", "scope": ref1, "hours": 2})
+    dd = r.get("data") or {}
+    check(r.get("status") == "ok" and str(dd.get("msg", "")).startswith(f"好了：{pm.gid(G1)} 先别主动说话，到 ") and "照回" in dd.get("msg", "")
+          and dd.get("undo") == {"op": "unhold", "id": "hush|" + ref1} and (dd.get("holds") or {}).get("n") == 1 and dd.get("alive"),
+          "hold 先别主动说话（一个群 2 小时）：回执说到几点、@ 照回，带撤销；回的就是新的 state（外壳直接画）", dd.get("msg"))
+    row = (dd.get("holds") or {}).get("rows", [{}])[0]
+    check(row.get("where") == pm.gid(G1) and row.get("what") == "先别主动说话" and row.get("gk") == ref1 and row.get("left", 0) > 7000
+          and not leaks(dd.get("holds")), "「现在临时生效的」那一行：群#编号、做了什么、到几点、还剩多久（没有原群号）", row)
+    check(p.hush_on(gk1) and p.rhythm.rh.cooling(gk1) and not p.hush_on(gk2) and not p.rhythm.rh.cooling(gk2),
+          "这个群当成冷却（群聊节奏看冷却的地方都不主动说）；别的群不受影响")
+    p.rhythm.rh.uncool(gk1)
+    check(p.rhythm.rh.cooling(gk1), "清掉「聊完先歇一会儿」清不掉面板设的先别主动说话")
+    act = Ev(G1, U2, "小橙子", "随便聊聊", at=False)
+    act.set_extra("fatfish_kind", None)
+    chat = Ev(G1, U2, "小橙子", "插一句", at=True, kind="chat")
+    at = Ev(G1, U2, "小橙子", "在吗")
+    other = Ev(G2, U2, "小橙子", "插一句", at=True, kind="chat")
+    check(p._quiet_stop(act) and act.is_stopped() and p._quiet_stop(chat) and chat.is_stopped(),
+          "要叫模型之前：AstrBot 自带的主动回复（没被唤醒）、别的插件 / 群聊节奏让它说的（标了 chat）都拦下")
+    check(not p._quiet_stop(at) and not at.is_stopped() and not p._quiet_stop(other), "@ 它的照回；别的群照常")
+    ok_, why_ = p.ask("extra", conv=f"{PID}:GroupMessage:{G1}", where="群")
+    check(ok_ is False and why_.startswith("面板设了先别主动说话（到") and p.ask("extra", conv=f"{PID}:GroupMessage:{G2}")[0] is True
+          and p.ask("private", conv=f"{PID}:FriendMessage:{U1}")[0] is True,
+          "别的插件问 ask()：这个群主动冒泡说不行（写到几点）；别的群、私聊照常", why_)
+    check(p.quiet_now()["on"] is False, "先别主动说话不并进 quiet_now（Mario 12-01：不告诉兄弟插件）")
+    logs = [ln for ln in CAP.lines[n0:] if "[这一阵]" in ln]
+    check(any("面板设了「" + pm.gid(G1) + " 先别主动说话」" in ln for ln in logs) and not any(G1 in ln for ln in CAP.lines[n0:]),
+          "日志记一行 [这一阵]（打码：只有群#编号，没有原群号）", logs[:3])
+
+    # ── 只认 ref、乱填的回人话 ──
+    bad = [p.do_action({"op": "hold", "kind": "hush", "scope": gk1, "hours": 1}),
+           p.do_action({"op": "hold", "kind": "hush", "scope": G1, "hours": 1}),
+           p.do_action({"op": "hold", "kind": "hush", "scope": "g:" + "z" * 12, "hours": 1})]
+    check(all(x.get("status") == "error" and "没有这个群" in x.get("message", "") for x in bad),
+          "原群号、「平台:群号」、编的 ref：一律回「没有这个群」（面板只认 ref）", [x.get("message") for x in bad])
+    b2 = [p.do_action({"op": "hold", "kind": "nuke", "scope": "*", "hours": 1}), p.do_action({"op": "hold", "kind": "hush", "scope": "*"}),
+          p.do_action({"op": "hold", "kind": "hush", "scope": "*", "hours": "两小时"}),
+          p.do_action({"op": "hold", "kind": "preset", "scope": "*", "hours": 1, "preset": "default"}),
+          p.do_action({"op": "unhold", "id": "x"}), p.do_action({"op": "unhold"})]
+    check(all(x.get("status") == "error" and x.get("message") and len(x["message"]) < 80 for x in b2)
+          and "不认识" in b2[0]["message"] and "要选多久" in b2[1]["message"] and "时长看不懂" in b2[2]["message"]
+          and "「安静」「话多」" in b2[3]["message"],
+          "乱填的：不认识的种类、没选时长、时长看不懂、临时档位只有安静 / 话多、撤销认不出那一条 —— 都回一句人话", [x.get("message") for x in b2])
+    lg = p.do_action({"op": "hold", "kind": "hush", "scope": ref2, "hours": 500})
+    check(lg.get("status") == "ok" and "按最长 72 小时截了" in lg["data"]["msg"], "时长超过 72 小时：按最长截（回执写明）", lg.get("data", {}).get("msg"))
+    p.do_action({"op": "unhold", "id": "hush|" + ref2})
+
+    # ── 临时档位 ──
+    r = p.do_action({"op": "hold", "kind": "preset", "scope": ref1, "hours": 1, "preset": "quiet"})
+    check(r.get("status") == "ok" and p.temp_preset_of(gk1) == "quiet" and p.temp_preset_of(gk2) is None and "临时按「安静」档" in r["data"]["msg"],
+          "hold 临时档位（这个群「安静」1 小时）：只这个群", r.get("data", {}).get("msg"))
+    with p.preset_scope(gk1):
+        q1 = (p.rhythm.conf("reply_prob"), p.rhythm.conf("max_turns"), p.preset_here())
+    with p.preset_scope(gk2):
+        q2 = (p.rhythm.conf("reply_prob"), p.preset_here())
+    check(q1 == (0.1, 3, "quiet") and q2 == (0.3, "custom") and p.rhythm.conf("reply_prob") == 0.3,
+          "这个群那一段里档位管的项按「安静」（配置是「自定义」也照样盖），跟着档位的开关看 preset_here；别的群、外面照配置", (q1, q2))
+    r = p.do_action({"op": "hold", "kind": "preset", "scope": ref1, "hours": 1, "preset": "chatty"})
+    check(r.get("status") == "ok" and "换掉了原来那条" in r["data"]["msg"] and p.temp_preset_of(gk1) == "chatty"
+          and sum(1 for x in r["data"]["holds"]["rows"] if x["kind"] == "preset") == 1,
+          "同一个群设了安静再设话多 = 换掉（不并存）", r.get("data", {}).get("msg"))
+    p.do_action({"op": "hold", "kind": "preset", "scope": "*", "hours": 1, "preset": "quiet"})
+    check(p.temp_preset_of(gk1) == "chatty" and p.temp_preset_of(gk2) == "quiet", "所有群「安静」+ 这个群「话多」：单个群的盖过所有群那条，别的群按所有群")
+    ev2 = Ev(G2, U2, "小橙子", "在吗")
+    check(p.temp_preset_of_event(ev2) == "quiet" and p.temp_preset_of_event(Ev("", U2, "小橙子", "在吗")) is None, "私聊没有临时档位")
+
+    # ── 临时免打扰 ──
+    r = p.do_action({"op": "hold", "kind": "dnd", "scope": ref1, "hours": 1})
+    q = p.quiet_now()
+    check(r.get("status") == "ok" and r["data"]["msg"].startswith("好了：所有群免打扰，到 ") and "照回" in r["data"]["msg"]
+          and q["on"] and q.get("temp") and q["span"].startswith("临时到 "),
+          "hold 免打扰：一律所有群（带的范围不看），quiet_now 当成在免打扰时段里", (r.get("data", {}).get("msg"), q.get("span")))
+    e3 = Ev(G2, U3, "老王头", "插一句", at=True, kind="chat")
+    check(p._quiet_stop(e3) and not p._quiet_stop(Ev(G2, U3, "老王头", "在吗")), "免打扰：群里没人找它的拦，@ 照回（「免打扰时被 @ 也不回」关着）")
+    stx = p.status_text()
+    check(stx.splitlines()[1].startswith("临时 ") and "（面板「这一阵」里能撤销）" in stx and "面板设的" in stx and not RUN5.search(stx),
+          "/活人感 第一行下面写现在的临时设置；免打扰那一行写明是面板设的", stx.splitlines()[:2])
+    res = p.run_checkup()
+    tm = [x for x in res["items"] if x["id"] == "alive.temp"]
+    check(tm and tm[0]["status"] == "info" and tm[0]["ref"] == "panel:", "体检：有临时设置时一条提示「这一阵有临时设置」（不亮状态条）", tm)
+
+    # ── 存档里没有原群号；新建一个实例读同一个数据目录：还在的在、过期的没了 ──
+    p.holds.add("hush", "*", hours=1, now=time.time() - 3 * 3600, show="所有群")  # 早就过期的一条
+    p.store.save(force=True)
+    hs = json.dumps(p.store.data.get("holds"), ensure_ascii=False)
+    check(G1 not in hs and G2 not in hs and ref1 in hs, "存档 holds 一节：群键是 ref，没有原群号", hs[:200])
+    n_before = p.holds.view()["n"]
+    await p.terminate()
+    os.environ["ASTRBOT_ROOT"] = root_
+    fk._HOOK_CACHE.clear()
+    p2 = main.FatfishAlive(FakeCtx(), config(rhythm={"ask_model": True}))
+    p2.sp = False
+    v2 = p2.holds.view()
+    check(v2["n"] == n_before and p2.hush_on(gk1) and p2.rhythm.rh.cooling(gk1) and p2.temp_preset_of(gk1) == "chatty"
+          and p2.quiet_now()["on"] and not any(x["id"] == "hush|*" for x in v2["rows"]),
+          "新建一个插件实例读同一个数据目录（跟重启 / 重载一样）：先别主动说话、临时档位、免打扰都还在（群聊节奏照样当成冷却）；"
+          "过期的那条没了", v2)
+    check({x["show"] for x in p2.seen.view()} >= {pm.gid(G1), pm.gid(G2)}, "见过的群也还在（重启以后选群下拉不是空的）")
+    r = p2.do_action({"op": "unhold", "id": "dnd|*"})
+    check(r.get("status") == "ok" and r["data"]["msg"].startswith("撤销了：所有群免打扰（原来到") and not p2.quiet_now()["on"],
+          "unhold：撤销以后恢复（quiet_now 不在免打扰了）", r.get("data", {}).get("msg"))
+    r = p2.do_action({"op": "unhold", "id": "dnd|*"})
+    check(r.get("status") == "ok" and "已经没了" in r["data"]["msg"], "撤过的再撤：照实说「那一条已经没了」")
+
+    # ── 面板改配置 ──
+    p = p2
+    n0 = len(CAP.lines)
+    r = p.do_action({"op": "set_conf", "key": "rhythm.judge_daily_max", "value": 50})
+    dd = r.get("data") or {}
+    check(r.get("status") == "ok" and dd.get("msg", "").startswith("改好了：「接话：每天最多让模型判断几次」300 → 50，马上生效（不用重载插件）")
+          and dd.get("undo") == {"op": "set_conf", "key": "rhythm.judge_daily_max", "value": 300}
+          and p.config["rhythm"]["judge_daily_max"] == 50 and p.spend.limit_of("judge") == 50 and dd.get("alive"),
+          "set_conf（白名单里的每天上限）：改好了、马上生效（账本读到新值）、回执带撤销、回新的 state", dd.get("msg"))
+    check(any("面板里改了配置「接话：每天最多让模型判断几次」：300 → 50" in ln for ln in CAP.lines[n0:]), "审计：日志记一行改了什么、原来是什么")
+    p.config["rhythm"]["judge_daily_max"] = 300  # 配置弹窗先开着、后来点了保存：把面板改的盖回去
+    ov = p.snapshot().get("conf_overridden") or []
+    check(ov and ov[0]["key"] == "rhythm.judge_daily_max" and ov[0]["want"] == 50 and ov[0]["now"] == 300,
+          "被配置弹窗盖回去：state.conf_overridden 列出来（外壳顶上挂「再改一次 / 知道了」）", ov)
+    r = p.do_action({"op": "conf_ack", "key": "rhythm.judge_daily_max"})
+    check(r.get("status") == "ok" and not r["data"].get("conf_overridden"), "conf_ack（知道了）：不再提示")
+    bad_ack = [p.do_action({"op": "conf_ack", "key": "rhythm.groups"}), p.do_action({"op": "conf_ack"})]
+    check(all(x.get("status") == "error" and "不认识这一项" in x.get("message", "") for x in bad_ack),
+          "conf_ack 出错的：白名单外的项、没给项 → 回一句人话、什么都不动", bad_ack)
+    good = [p.do_action({"op": "set_conf", "key": "alive.judge_provider_id", "value": "cheap"}),
+            p.do_action({"op": "set_conf", "key": "compat.auto_yield", "value": False}),
+            p.do_action({"op": "set_conf", "key": "alive.judge_provider_id", "value": ""})]
+    check(all(x.get("status") == "ok" for x in good) and p.config["compat"]["auto_yield"] is False and p.config["alive"]["judge_provider_id"] == "",
+          "选模型（现有的模型 / 留空）、体检指着的开关：都能改", [x.get("message") for x in good])
+    bad = [p.do_action({"op": "set_conf", "key": "rhythm.groups", "value": ["1"]}),
+           p.do_action({"op": "set_conf", "key": "budget.half_usd", "value": 0.1}),
+           p.do_action({"op": "set_conf", "key": "gather.tail_use_chat_model", "value": True}),
+           p.do_action({"op": "set_conf", "key": "alive.preset", "value": "quiet"}),
+           p.do_action({"op": "set_conf", "key": "rhythm.judge_daily_max", "value": 99999}),
+           p.do_action({"op": "set_conf", "key": "alive.enabled", "value": "yes"}),
+           p.do_action({"op": "set_conf", "key": "alive.judge_provider_id", "value": "nope-model"})]
+    check(all(x.get("status") == "error" and x.get("message") and len(x["message"]) < 80 for x in bad)
+          and all("不能在面板里改" in x["message"] for x in bad[:4]) and "0～9999" in bad[4]["message"]
+          and "开或关" in bad[5]["message"] and "找不到模型" in bad[6]["message"]
+          and p.config["rhythm"]["judge_daily_max"] == 300 and p.config["alive"]["enabled"] is True,
+          "白名单外的（名单、档位管的数、默认关的花钱开关、档位下拉）不改；越界、类型不对、模型不存在：回一句人话，配置不动",
+          [x.get("message") for x in bad])
+
+    # ── 体检的「去改」 ──
+    dc = p.doctor_data(max_age=0)
+    items = dc.get("items") or []
+    noref = [x["id"] for x in items if x.get("ref") and not x.get("go")]
+    mj = next((x for x in items if x["id"] == "model.judge"), {})
+    cz = next((x for x in items if x["id"] == "core.yield"), {})
+    check(items and not noref, "doctor：每一条有 ref 的都带 go（「去改」）", noref)
+    check(mj.get("status") == "info" and mj.get("first") and (mj.get("go") or {}).get("kind") == "conf"
+          and mj["go"].get("special") == "select_provider" and mj["go"].get("key") == "alive.judge_provider_id" and "models" in dc,
+          "全新安装：「接话判断没另选模型」是提示、标「新手先做」，go 画选模型的下拉（doctor 带 models）", (mj.get("title"), mj.get("go")))
+    links = [x for x in items if (x.get("go") or {}).get("kind") == "link"]
+    check(links and all(x["go"].get("hash") or x["go"].get("nav") for x in links)
+          and any(x["go"].get("hash") == "/extension?open_config=astrbot_plugin_fatfish_alive" for x in items if (x.get("go") or {}).get("kind") in ("conf", "link")),
+          "别的给直达地址 + 点法（本插件的配置复制 #/extension?open_config=<插件目录名>，两版都会直接弹出配置弹窗）", links[:1])
+    check(not leaks({k: v for k, v in dc.items() if k != "models"}), "doctor 加了「去改」以后照样没有号码、名字", leaks(dc)[:3])
+    p.config["compat"]["auto_yield"] = True
+
+    # ── 群里的「/活人感 体检」 ──
+    own = await cmd(p, Ev(G1, U2, "小橙子", "/活人感 体检", role="owner"), "体检")
+    t = own[0] if own else ""
+    lines_ = t.splitlines()
+    check(t and "（新手先做）" in t and lines_[-1] == "面板：WebUI 左侧「扩展功能」→「活人感面板」（最上面点开「体检明细」）"
+          and lines_[-2] == "只读，没改任何设置；要改的请 AstrBot 管理员在 WebUI 里改。" and "【提示】" in t and not RUN5.search(t),
+          "群里的「/活人感 体检」：要处理 / 建议照列，再加最要紧的 2 条提示（新手先做的在前），最后两行：只读、面板在哪", lines_[-4:])
+    await p.terminate()
+
+
+asyncio.run(flow_hold())
 ALOG.removeHandler(CAP)
 
 # ═══════════════ 收尾 ═══════════════

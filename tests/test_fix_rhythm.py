@@ -215,8 +215,10 @@ check(it and it["id"] == "alive.late" and it["status"] == "ok" and "闭嘴、说
 mfn = SC._ck_model("judge")
 F = {"models": {"judge": {"used": True, "pid": "", "fallback": "chat", "chat_cap": 60, "cap_changed": False, "today": {}}}}
 F2 = {"models": {"judge": {"used": True, "pid": "", "fallback": "chat", "chat_cap": 100, "cap_changed": True, "today": {}}}}
-check("退到对话模型时每天最多 60 次（上限没改过" in mfn(F)["title"] and "每天最多 100 次（照你填的上限）" in mfn(F2)["title"],
-      "S2 体检：判断留空退到对话模型 → 写明每天按几次算（没改过按更低的、改过照他的）", (mfn(F)["title"], mfn(F2)["title"]))
+check("没另选模型时每天最多 60 次（上限没改过" in mfn(F)["now"] and "每天最多 100 次（照你填的上限）" in mfn(F2)["now"]
+      and mfn(F)["status"] == "info" and mfn(F)["title"] == "接话判断没另选模型：会用对话模型",
+      "S2 体检：判断留空退到对话模型 → 提示（v0.7.0：刚装好就提示），写明每天按几次算（没改过按更低的、改过照他的）",
+      (mfn(F)["now"], mfn(F2)["now"]))
 
 # ═══════════════ B 真插件 ═══════════════
 sys.path.insert(0, str(d.parent))
@@ -545,7 +547,7 @@ async def flow():
     rm.umo[gk] = umo_of(G1)
     n0 = len(CAP.lines)
     await rm._line(gk, "probe")
-    check(not ctx.calls and lines_with("自己开口让路", since=n0) and "让路" in rm._lurk_stop(gk, time.time())
+    check(not ctx.calls and lines_with("自己开口让路", since=n0) and "停用了" in rm._lurk_stop(gk, time.time())
           and p.yield_reason("speak") == "shutup" and p.yield_reason("poke") == "shutup"
           and p.snapshot()["rhythm"]["b8"]["speak_yield"] == "shutup",
           "装了「闭嘴」：冷场 / 收尾 / 观望插话让路（连模型都不叫）、回戳 / 跟复读也让", lines_with("让路", since=n0))
@@ -639,7 +641,7 @@ async def flow():
     for i in range(RM.LINES_MAX):
         rm._push_line({"t": int(now - 200 + i), "g": G2, "kind": "repeat", "text": f"刷{i}"})
     check(not any(str(x.get("g")) == G1 for x in rm.lines) and rm._lurk_count(G1, now)[0] == 1
-          and "离上次观望插话不到" in rm._lurk_stop(gk, now)
+          and "离上次答没人答的求助不到" in rm._lurk_stop(gk, now)
           and [x["text"] for x in rm._prev_lines(G1, now)] == ["试试重启", "我先去忙啦 你们聊"],
           "别的群刷满了全局 80 条：这个群今天观望插话的次数、离上次多久、7 天里说过的（重样要比）照样看得到", rm._lurk_stop(gk, now))
     root, data_dir = os.environ["ASTRBOT_ROOT"], p.data_dir
@@ -712,7 +714,7 @@ async def flow():
     p.config["rhythm"]["judge_provider_id"] = ""
     res = p.run_checkup()
     mj = [x for x in res["items"] if x["id"] == "model.judge"]
-    check(mj and "退到对话模型时每天最多 60 次" in mj[0]["title"] + mj[0].get("now", ""), "体检：判断那一行写明", mj)
+    check(mj and "没另选模型时每天最多 60 次" in mj[0]["title"] + mj[0].get("now", ""), "体检：判断那一行写明", mj)
     await p.terminate()
 
     # ═══════════════ B8 S20 ═══════════════

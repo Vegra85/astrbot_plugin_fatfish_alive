@@ -136,7 +136,7 @@ class StateStore:
         """面板 / 开机日志一句话：'' = 正常"""
         lf = str(self.loaded_from or "")
         if self.readonly:
-            return "存档读不了（多半被杀毒 / 同步盘 / 备份软件占着）：这次运行不写盘，改动重启后会丢；占用解除后重启插件"
+            return "存档读不了（多半被杀毒 / 同步盘 / 备份软件占着）：这次运行不写盘，改动重启后会丢；占用解除后重载插件（插件卡片底部的刷新图标）"
         if lf.startswith("backup:"):
             return f"存档坏了，已用{_bak_label(lf[7:])}恢复（坏的那份改名成 .broken 留着）"
         if lf == "broken":

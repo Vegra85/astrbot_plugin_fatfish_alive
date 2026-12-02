@@ -841,7 +841,8 @@ async def flow():
     ctx = FakeCtx(conf={"*": {"platform_settings": {"empty_mention_waiting": True, "empty_mention_waiting_need_reply": True}}})
     p = make(ctx)
     res = p.run_selfcheck()
-    check(any(f["id"] == "empty_wait" and f["level"] == "冲突" for f in res["findings"]), "群聊节奏在干活：自检报「只 @ 机器人是否触发等待」冲突",
+    check(any(f["id"] == "empty_wait" and f["level"] == "提示" for f in res["findings"]),
+          "群聊节奏在干活：自检报「只 @ 机器人是否触发等待」（v0.7.0 起是提示：AstrBot 的出厂设置，建议关掉、交给活人感）",
           [f["id"] for f in res["findings"]])
     p._yield_found = [("group_chat_plus", "astrbot_plugin_group_chat_plus", ("gather", "rhythm"))]
     p._yield_at = time.time()

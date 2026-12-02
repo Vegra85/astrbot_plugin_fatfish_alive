@@ -22,16 +22,16 @@ _WS = re.compile(r"\s+")
 
 STAGES = ("gather", "quiet", "closing", "budget", "guard", "send")
 STAGE_NAME = {
-    "gather": "攒一攒",
+    "gather": "等他说完再回",
     "quiet": "免打扰",
     "closing": "私聊收尾",
     "budget": "省 token",
-    "guard": "兜底",
-    "send": "发消息",
+    "guard": "发出去前检查",
+    "send": "分段和引用",
 }
 VIA_NAME = {"private": "私聊", "at": "@ 它"}
 
-# 原因码 → (哪一关, 一句话, 去哪改（plugin:分组.键；空 = 没得改）, 怎么办, 是不是真没回)
+# 原因码 → (哪一关, 一句话, 去哪改（ref：plugin:分组.键 / astrbot:地方，main 按 fishkit 的位置表出那句话；空 = 没得改）, 怎么办, 是不是真没回)
 # 「真没回」= False 的那几种（并到下一条 / 已经回过）其实回了，只是这一条本身没单独回；面板可以只看真没回的
 REASONS = {
     "gather_recall": ("gather", "他把还排着的那条撤回了：这一轮不回", "", "不用改（他自己撤回的）", True),
@@ -43,14 +43,16 @@ REASONS = {
     "closing": ("closing", "私聊互道晚安：它已经道过别，这句只是收尾 / 致谢 / 应一声", "plugin:rhythm.private_closing",
                 "想一直回就关掉它", True),
     "budget_skip": ("budget", "省 token 掷骰子没过", "plugin:budget.never_skip_sought", "有人找它就想一定回：打开它", True),
-    "guard_error": ("guard", "模型报错了：报错没发出去", "", "看总览「兜底」的报错类别；发「/活人感 体检」查模型", True),
-    "guard_notice": ("guard", "模型没回上：私聊里换成了一句系统提示", "", "看总览「兜底」的报错类别；发「/活人感 体检」查模型", True),
-    "guard_plugin": ("guard", "插件报错：「:(」那句没发出去", "", "看 AstrBot 日志里是哪个插件报的错", True),
+    "guard_error": ("guard", "模型报错了：报错没发出去", "astrbot:providers",
+                    "看面板「发出去前检查」里的报错类别（Key 无效 / 余额不足就去模型提供商那边改）；发「/活人感 体检」查模型", True),
+    "guard_notice": ("guard", "模型没回上：私聊里换成了一句系统提示", "astrbot:providers",
+                     "看面板「发出去前检查」里的报错类别（Key 无效 / 余额不足就去模型提供商那边改）；发「/活人感 体检」查模型", True),
+    "guard_plugin": ("guard", "插件报错：「:(」那句没发出去", "astrbot:logs", "看日志里是哪个插件报的错，去找那个插件", True),
     "guard_safety": ("guard", "AstrBot 的内容安全拦了：英文提示没发出去", "", "不用改（群友说了会被拦的词）", True),
     "guard_empty": ("guard", "模型只回了思考 / 标记 / 什么都没回，补调也没要到正文", "plugin:guard.rescue_daily_max",
-                    "补调到上限了就调大；一直这样换个模型", True),
+                    "补调到上限了就调大；一直这样就换个对话模型，或者给「空回复救援：补调用哪个模型」选一个", True),
     "guard_draft": ("guard", "整条都是模型的草稿，补调也没要到正文", "plugin:guard.rescue_daily_max",
-                    "补调到上限了就调大；一直这样换个模型", True),
+                    "补调到上限了就调大；一直这样就换个对话模型，或者给「空回复救援：补调用哪个模型」选一个", True),
     "guard_dup": ("guard", "跟她刚发过的几乎一样，补调也没换成别的：不发", "plugin:guard.dedupe", "不想管复读就关掉它", True),
     "send_halt": ("send", "他撤回了 / 说了「算了」：剩下的不发", "plugin:send.halt", "不想这样就关掉它", True),
 }

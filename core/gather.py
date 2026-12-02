@@ -242,6 +242,7 @@ class Msg:
         "took",
         "go_at",
         "mem",
+        "base",
     )
 
     def __init__(self, mid, key, t, ev=None):
@@ -262,6 +263,9 @@ class Msg:
         self.took = None  # 这条接走了哪一条排着的
         self.go_at = None  # 什么时候等完的
         self.mem = ()  # 等完时并走的那几条（含在跟别人说的：被接走时要放回来）
+        # （v0.7.0「这一阵」）这条来的时候这个群的「基础等几秒」：面板给这个群设了临时档位时按那一档（外壳在 note 时给）；
+        # None = 照共用的配置。各群共用一份 cfg，临时档位不能直接改它（会串到别的群）
+        self.base = None
 
     def __repr__(self):
         return f"<Msg {self.id} {self.state} {self.line[:12]!r}>"
@@ -300,12 +304,17 @@ class Gatherer:
                     pass
 
     # ───────── 外壳告诉这里：来了一条 / 内容是什么 / 后来怎么样了 ─────────
-    def note(self, key, t=None, ev=None):
+    def note(self, key, t=None, ev=None, base=None):
         now = self.clock()
         pile = self.piles.get(key)
         if pile is None:
             pile = self.piles[key] = Pile()
         m = Msg(next(self._ids), key, float(t if t is not None else now), ev)
+        if base is not None:
+            try:
+                m.base = max(0.0, float(base))
+            except (TypeError, ValueError):
+                m.base = None
         pile.msgs.append(m)
         self._prune(pile, now)
         if m.id % 256 == 0:  # 隔一阵把所有人的旧消息都清一遍（不说话的人也清）
@@ -413,8 +422,10 @@ class Gatherer:
     def deadline(self, pile, m):
         mem = self._members(pile, m)
         last = mem[-1] if mem else m
+        base = last.base if last.base is not None else m.base
+        cfg = self.cfg if base is None else dict(self.cfg, base_sec=base)  # （v0.7.0）这个群的临时档位
         wait = wait_for(
-            "" if last.pic else last.line, last.pic, self.cfg
+            "" if last.pic else last.line, last.pic, cfg
         )  # pic = 只有图、没字
         cap = self.cfg["max_sec"]
         if not last.pic and self.cfg.get("hold_phrases", True) and is_hold(last.line):

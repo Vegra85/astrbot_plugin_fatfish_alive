@@ -129,7 +129,8 @@ from .core import selfcheck as SC
 from .core import trace as TR
 from .core.angel import release_angel
 from .core.budget import SOUGHT_KINDS, pick_kind
-from .core.conf import PRESET_NAME, Sub, covered_rows, preset_changed, preset_of, truthy, upgrade_preset
+from .core.conf import (PRESET_NAME, TEMP_PRESETS, Sub, covered_rows, effective_preset, preset_changed, preset_of, preset_value,
+                        temp_preset, truthy, upgrade_preset)
 from .core.guard import ERR_NAMES
 from .core.rhythm import RESET_FLAG
 from .core.state import OLD_PLUGINS, Shared, StateStore, migrate_config
@@ -143,7 +144,7 @@ from .modules.spend_mod import NAMES as SPEND_NAMES
 from .modules.spend_mod import SpendMod
 
 PLUGIN_NAME = "astrbot_plugin_fatfish_alive"
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 TAG = "[活人感]"
 WAIT_PRIORITY = 10**6  # on_waiting_llm_request：比「认 AI」(sys.maxsize) 后、比别的插件默认的 0 先
 RAW_IDS_MIN = 30  # 排障显示原号（alive.debug_raw_ids）开着超过这么多分钟就当它关了
@@ -163,53 +164,90 @@ COMPAT_KEYS = ("hist_fix_fail", "tool_usage_missing", "steer_gate", "no_stream",
 TESTED = ("4.29.4", "4.30.0")  # 测过的 AstrBot（4.30 是 4.30.0-beta.2）
 # （B12）体检：/活人感 体检（/活人感 自检 留作别名）
 DISPLAY_NAME = "鱼力max · 活人感"
+try:  # 「去哪改」要本插件配置的中文名（fishkit.plugin_where 按 schema 现算）：模块载入时读一份（读不到 → 只写键名）
+    _SCHEMA = json.loads((Path(__file__).parent / "_conf_schema.json").read_text(encoding="utf-8"))
+except Exception:  # noqa: BLE001
+    _SCHEMA = {}
+# （v0.7.0 统一做法十一.1）体检、常见问题、日志里的「去哪改」都用 fishkit 1.3.0 的位置表（core 不 import fishkit：这里挂上）
+SC.WHERE = lambda ref, schema=None, astrbot="": fk.where_text(ref, schema=schema or _SCHEMA, plugin=PLUGIN_NAME, name=DISPLAY_NAME,
+                                                             astrbot=astrbot)
+PANEL_AT = fk.panel_where(DISPLAY_NAME, plugin=PLUGIN_NAME)["text"]  # WebUI 左侧「扩展功能」→「活人感面板」
+
+
+def _where(ref, astrbot=""):
+    """日志、指令回复里写「去哪改」：ref → fishkit 的那句话（本插件配置 / AstrBot 设置 / 卡片上的按钮）"""
+    return SC.where_of(ref, None, astrbot)
 CHECKUP_WORDS = ("体检", "checkup", "doctor")
 CK_RATE_SEC = 30  # 同一个群（私聊：同一个人）30 秒内只回一次
 CK_CACHE_SEC = 60  # 体检结果缓存 60 秒
 CK_STALE_SEC = 600  # 打开面板时上次体检超过 10 分钟就重查（alive-ux-04）
+CK_REFRESH_GAP = 5  # 面板「重新检查」（doctor?refresh=1）：至少隔这么多秒才真重查
 SESS_TTL = 60  # 「会话开关」那一项：60 秒内不重查
 SESS_MAX = 20  # 最多查最近有消息的几个会话
 SEEN_MAX = 300  # 最近有消息的会话最多记几个（只在内存里）
 CK_DENY = "体检只给群主、群管理员和 AstrBot 管理员看"
-TOKEN_DENY = "省 token 的指令只给 AstrBot 管理员用（看花费：面板「花费」页）"
+TOKEN_DENY = "省 token 的指令只给 AstrBot 管理员用（看花费：活人感面板里的「省 token」「花了多少（细账）」）"
 STATUS_DENY = "没有权限：/活人感（看状态）只给 AstrBot 管理员；群主、群管理员可以发「/活人感 体检」"
 CMD = "省token"
 CMD_ALIAS = {"省Token", "省TOKEN"}
 _LIVE = None  # 现在在跑的插件实例（给「一到就记一笔」的过滤器用）
 QUOTE_LABEL = {
     "always": "需要时才引用（活人感自己判断）",
-    "smart": "跟着 AstrBot 的「引用回复」",
+    "smart": "跟着 AstrBot 的「回复时引用发送人消息」",
     "off": "不管",
 }
-# （B13 统一做法四.2 / 四.6）面板 action 认的 op（老写法 m=budget do=… / m=rhythm op=lurk|uncool / m=alive op=selfcheck|checkup 照认）；
-# 白名单外的回一句人话。面板不改 AstrBot 和插件配置，只读 + 这几样插件自己的状态
+# （B13 统一做法四.2；v0.7.0 十一.3 / 十一.4）面板 action 认的 op（老写法 m=budget do=… / m=rhythm op=lurk|uncool /
+# m=alive op=selfcheck|checkup 照认）；白名单外的回一句人话。面板不改 AstrBot 的设置；本插件配置只改 CONF_PANEL 里的几项
 PANEL_OPS = {
     "reveal": "显示完整号码（只认发出去过的 ref）",
     "export": "导出排障信息（回文字，给面板的文本框）",
     "checkup": "重新体检",
     "selfcheck": "重新检查（老的写法，体检一起重查）",
     "tip_off": "关掉「开始使用」那一行",
-    "lurk": "群聊节奏：让它回观望",
-    "uncool": "群聊节奏：清掉收尾冷却",
+    "lurk": "群聊节奏：这次先聊到这（结束这一次在线，回到不主动说话）",
+    "uncool": "群聊节奏：清掉「聊完先歇一会儿」",
+    "set_conf": "改本插件配置（只认 CONF_PANEL 里的几项：选模型、体检指着的开关、每天最多几次；save_config，不重载插件）",
+    "conf_ack": "「知道了」：面板改过、又被配置弹窗盖回去的那一项不再提示",
+    "hold": "「这一阵」设一条临时设置（先别主动说话 / 临时档位 / 免打扰，到点自己恢复）",
+    "unhold": "「这一阵」撤销一条",
 }
+# （v0.7.0 十一.3）面板能就地改的配置：所有选模型的项、体检要处理 / 建议指着的单个开关、每天最多几次（带范围）。
+# 号码 / 群号名单、AstrBot 自己的设置、档位这种下拉、默认关的花钱开关（「话像没说完：没配判断模型时用对话模型问」）照旧去配置页
+CONF_PANEL = {
+    "alive.judge_provider_id": {}, "gather.tail_provider_id": {}, "rhythm.line_provider_id": {}, "guard.rescue_provider": {},
+    "alive.enabled": {}, "compat.auto_yield": {}, "compat.force_send": {}, "guard.no_stream": {}, "send.enable": {},
+    "send.self_split": {},
+    "rhythm.judge_daily_max": {"min": 0, "max": 9999}, "gather.tail_daily_max": {"min": 0, "max": 9999},
+    "rhythm.lines_daily_max": {"min": 0, "max": 9999}, "guard.rescue_daily_max": {"min": 0, "max": 9999},
+}
+# （v0.7.0 十一.4「这一阵」）面板设的临时设置（fk.Holds，存在 state.json 的 holds 一节，到点懒失效、重启照算）：
+#   hush   先别主动说话（一个群 / 所有群）：当成冷却 —— 不接话、不插话、不冷场试探、不回戳、不跟复读、不答没人答的求助；
+#          AstrBot 自带的主动回复、别的插件走 ask() 的冒泡也拦；@ / 引用 / 唤醒词照回。不告诉兄弟插件（Mario 12-01 定的）
+#   preset 临时档位（一个群 / 所有群）：临时按「安静」/「话多」档走（单个群的盖过所有群那条；同一个群再设 = 换掉）；
+#          跟着档位的开关（跟复读、答没人答的求助、回戳）也跟着它。盖不过免打扰、群管说了算、先别主动说话
+#   dnd    免打扰（所有群）：就当现在在免打扰时段里（被 @ 回不回照配置），兄弟插件问 quiet_now() 也一样
+HOLD_KINDS = {"hush": "先别主动说话", "preset": "临时档位", "dnd": "免打扰"}
+PRESET_WHAT = {"quiet": "临时按「安静」档", "chatty": "临时按「话多」档"}
+HOLD_TAG = "[这一阵]"
 EXPORT_NAME = "活人感排障信息.txt"
 TROUBLE_WORDS = ("排障", "导出", "export", "debug")
 TROUBLE_DENY = "排障信息只给群主、群管理员和 AstrBot 管理员看（在 AstrBot 面板里导出）"
 TROUBLE_REPLY = (  # （复查 S8）群主 / 群管理员也回这一句：面板只有 AstrBot 管理员登得进去，所以写「由 AstrBot 管理员」
-    "排障信息由 AstrBot 管理员在面板导出：AstrBot WebUI → 插件 → 鱼力max · 活人感 → 活人感面板 → 总览最下面「导出排障信息」"
+    f"排障信息由 AstrBot 管理员在面板导出：{PANEL_AT} → 最下面「排查用」→「导出排障信息」"
     "（自动打码，不带群友的话；不在群里贴）"
 )
 # （复查 S8）这个 AstrBot 没有插件面板接口（或者注册失败）：引导、排障、体检都别让人去面板
 NOWEB_GUIDE = "这个 AstrBot 没有插件面板（活人感面板打不开）：发「/活人感」看状态、「/活人感 体检」看体检（AstrBot 管理员才能看状态）"
 NOWEB_TROUBLE = "这个 AstrBot 没有插件面板：排障信息请 AstrBot 管理员私聊发「/活人感 排障」直接拿（自动打码，不带群友的话）"
 NOWEB_MAX = 3000  # 没有面板时私聊直接回排障信息：最多这么多字
-TIP_TEXT = "开始使用：配置最上面选「档位」就够了；上面的体检条红 / 黄就点开看；@ 了不回先看总览里「最近没回的 @ / 私聊」"
+TIP_TEXT = ("开始使用：配置最上面选「档位」、给「接话判断用哪个模型」选个便宜的就够了（「体检明细」里标着「新手先做」的那条能直接选）；"
+            "最上面那句话不是「正常」就点开「体检明细」；@ 了不回先看「最近没回的 @ / 私聊」")
 _NUM_CODE = re.compile(r"([群人号])#[0-9A-Za-z?]+")  # 导出里的「群#k3fa」「人#9c1e」→「群#…」
 # （B10 alive-send-01）发送前最后一个钩子：自己分段（在表情包懂你 10**6、对话分段 Pro -1e17 和别的插件之后，跟对话分段 Pro 一个思路）
 SPLIT_PRIORITY = -sys.maxsize + 200
 SPLIT_TIP = (
-    "新加的「自己分段」（把一段回话切成两三条像人发的）先关着，免得你这边的发消息方式突然变了。想用：配置先打开"
-    "「显示全部分组和高级项」→ 发消息 →「自己分段」打开，打开后建议关掉 AstrBot 的「分段回复」"
+    "新加的「自己分段」（把一段回话切成两三条像人发的）先关着，免得你这边的发消息方式突然变了。想用："
+    + _where("plugin:send.self_split") + " 打开（面板「体检明细」里也能直接开），打开后建议关掉 AstrBot 的「分段回复」（两个二选一）"
 )
 
 
@@ -268,6 +306,25 @@ class _RawIdsSwitch(fk.TimedSwitch):
             return bool(self.read()) and self.left(now) <= 0
         except Exception:  # noqa: BLE001
             return False
+
+
+class _SeenMask:
+    """（v0.7.0「这一阵」）fk.SeenGroups 要的 masker：见过的群按群聊节奏的群 key（「平台实例:群号」）存（原号只在本插件的数据目录里）；
+    给面板的 ref 跟「各个群」那一行同一个写法（Privacy.gref：g: + 12 个字母），按钮带回来 from_ref 逐个比着认"""
+
+    def __init__(self, pm):
+        self.pm = pm
+
+    def key(self, kind, gk):
+        pid, _, gid = str(gk or "").rpartition(":")
+        return self.pm.gref(gid, self.pm.pt(pid)) if gid else ""
+
+    def gid(self, gk):
+        return self.pm.gk(gk)
+
+    @staticmethod
+    def reveal(ref):
+        return None  # ref 表里登记的是群号、不是群 key：一律逐个比（from_ref 的第二条路）
 
 
 def _hook(name, **kw):
@@ -368,6 +425,13 @@ class FatfishAlive(Star):
             self.raw_ids.left()
         except Exception:  # noqa: BLE001
             pass
+        # （v0.7.0 统一做法十一.4「这一阵」）面板设的临时设置：fk.Holds 存进 state.json 的 holds 一节（到点懒失效、重启照算；
+        # 群键是群的 ref，存档里不放原号）；见过的群：fk.SeenGroups（选群下拉用，重启不空；原号只在本插件的数据目录里，跟着下一次写盘写）；
+        # 面板改配置：fk.ConfEdit（要 _schema，用的时候再建；面板改过的记在 panel_conf 一节）
+        self.holds = fk.Holds(self.store, kinds=HOLD_KINDS, clock=self.clock, on_change=self._hold_log)
+        self.seen = fk.SeenGroups(self.store, _SeenMask(self.mask), kind="g", show=self.mask.gk, lazy=True)
+        self._hk = {}  # 群聊节奏的群 key → 「这一阵」的群键（ref）：算过的记在内存里
+        self._conf = None
         self.spend = SpendMod(self)  # （B3）额外调模型的账本：判断 / 尾巴含糊 / 冷场收尾 / 空回救援
         self.shared = Shared()
         self._yield_found, self._yield_at, self._yield_logged = [], 0.0, None
@@ -415,16 +479,17 @@ class FatfishAlive(Star):
         self._migrate_config()
         self._migrate_preset()  # 要在搬旧配置之后：搬进来的也算「以前改过的」
         self._migrate_split()  # （B10）「自己分段」：新装开着，升级上来的第一次加载写成关（只做一次）
+        self._migrate_judge()  # （v0.7.0）「接话判断用哪个模型」挪到配置最上面：老位置填过的搬上去（只做一次）
         if self._cfg_pending:  # 前面改了配置、后面几步都没存：存一次
             try:  # （复查 S15）存不上不能连累插件加载（没打标记，下次加载再试）
                 self._save_config()
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"{TAG} 升级时存配置失败（不影响使用，下次加载再试）：{e!r}"[:200])
         try:
-            self._faq = doctor.rows(self._schema, SC.RULES)  # （v0.5.0）面板「哪里不对」
+            self._faq = doctor.faq_map()  # （v0.7.0 十.1）体检里要处理 / 建议的项下面带 README「常见问题」对应的那一条
         except Exception as e:  # noqa: BLE001  对照表出错不能连累插件加载
-            self._faq = []
-            logger.warning(f"{TAG} 「哪里不对」对照表读不出来：{e!r}"[:200])
+            self._faq = {}
+            logger.warning(f"{TAG} 「常见问题」对照表读不出来：{e!r}"[:200])
         self._register_web()
 
     async def initialize(self):
@@ -485,12 +550,13 @@ class FatfishAlive(Star):
                 sc += "（以后发「/活人感 自检」能再查）"
         else:
             sc = "总开关关着，这次没查（打开后重载插件会自动查，也可以发「/活人感 自检」）"
-        panel = ("面板在 AstrBot WebUI → 插件 → 鱼力max · 活人感 → 活人感面板（总览、体检、花费、哪里不对都在里面）"
+        panel = (f"面板在 {PANEL_AT}（最上面一句话说正不正常，点「体检明细」看细的、每条下面有「去改」；"
+                 "「这一阵」能临时让它先别主动说话；最近没回的 @ / 私聊也在里面）"
                  if self.web_ok() else NOWEB_GUIDE)  # （复查 S8）没有面板接口就别让人去面板
         return [
             panel,
-            "发「/活人感」看它在不在干活（AstrBot 管理员才能用）；配置页默认只露出档位、总开关、免打扰时段三项，"
-            "其余在「显示全部分组和高级项」里（收起来照样生效）",
+            "发「/活人感」看它在不在干活（AstrBot 管理员才能用）；配置（" + fk.card_where("config", plugin=PLUGIN_NAME, name=DISPLAY_NAME)["text"]
+            + "）默认只露出档位、接话判断用哪个模型、免打扰时段三项，其余在「显示高级项」和「还要调别的」里（收起来照样生效）",
             f"自检结论：{sc}",
         ]
 
@@ -520,8 +586,8 @@ class FatfishAlive(Star):
             if not q.get("spans") or q.get("tz_from") != "astrbot":
                 return False
             logger.info(
-                f"{TAG} [免打扰] 「免打扰按哪个时区」留空：按 AstrBot 配置里的时区算（{q['tz']}；以前留空是按服务器时间）。"
-                "想固定一个时区就填上，比如 Asia/Shanghai"
+                f"{TAG} [免打扰] 「免打扰按哪个时区」留空：按 AstrBot 的时区算（{q['tz']}；以前留空是按服务器时间）。"
+                "要换时区：" + _where("astrbot:timezone")
             )
             meta["quiet_tz_astrbot_noted"] = VERSION
             self.store.save(force=True)
@@ -610,11 +676,13 @@ class FatfishAlive(Star):
             if self.raw_ids():
                 left = max(1, int(self.raw_ids.left() // 60))
                 logger.warning(
-                    f"{TAG} [隐私] 排障显示原号开着：日志里的编号后面带原号（还有 {left} 分钟自动失效），贴日志前记得关"
+                    f"{TAG} [隐私] 「排障：日志里临时带上原号」开着：日志里的编号后面带原号（还有 {left} 分钟自动失效），贴日志前记得关："
+                    + _where("plugin:alive.debug_raw_ids")
                 )
             elif self.raw_ids.expired():  # （复查 S1）配置还开着、但已经开过 30 分钟：重载也不重新计时
                 logger.info(
-                    f"{TAG} [隐私] 排障显示原号开过 {RAW_IDS_MIN} 分钟了，已自动当关了（重载不重新计时）；还要用：配置里先关、保存，再打开"
+                    f"{TAG} [隐私] 「排障：日志里临时带上原号」开过 {RAW_IDS_MIN} 分钟了，已自动当关了（重载不重新计时）；还要用：先关掉、保存，再打开 "
+                    + _where("plugin:alive.debug_raw_ids")
                 )
         except Exception:  # noqa: BLE001
             pass
@@ -816,6 +884,32 @@ class FatfishAlive(Star):
         except Exception as e:  # noqa: BLE001
             logger.warning(f"{TAG} 「自己分段」的升级检查出错（不影响使用）：{e!r}"[:200])
 
+    def _migrate_judge(self):
+        """（v0.7.0 统一做法十.7）「接话判断用哪个模型」提到配置最上面（alive.judge_provider_id，默认露出），老位置 rhythm.judge_provider_id
+        不在配置页显示了。读的时候新位置优先、空了才看老位置（core/conf.MOVED_UP），不搬也照样生效；搬上去是为了配置页上看得见、能改：
+        升级上来的（以前就有存档）老位置填过、新位置空着 → 搬上去、老位置清空。只做一次（存档 meta 打标记，不跟着别的几步一起存）；
+        存档读不了（只读）这次不动"""
+        meta = self.store.data.setdefault("meta", {})
+        if meta.get("judge_moved"):
+            return
+        how = self._store_unsure()
+        if how == "readonly":
+            return
+        try:
+            upgraded = not how and str(getattr(self.store, "loaded_from", "") or "missing") not in ("missing",)
+            a = self.config.get("alive") if hasattr(self.config, "get") else None
+            r = self.config.get("rhythm") if hasattr(self.config, "get") else None
+            old = str(r.get("judge_provider_id") or "").strip() if isinstance(r, dict) else ""
+            if upgraded and old and isinstance(a, dict) and not str(a.get("judge_provider_id") or "").strip():
+                a["judge_provider_id"] = old
+                r["judge_provider_id"] = ""
+                self._save_config()
+                logger.info(f"{TAG} 升级：「接话：判断用哪个模型」挪到了配置最上面「接话判断用哪个模型」，你选的模型一起搬过去了")
+            meta["judge_moved"] = VERSION
+            self.store.save(force=True)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"{TAG} 「接话判断用哪个模型」的升级检查出错（不影响使用：老位置照样生效）：{e!r}"[:200])
+
     def _migrate_currency(self):
         """（B11 alive-budget-12）「显示货币」是新加的、只管金额怎么写（配置单位一律美元）：新装（存档还不存在）照默认按人民币显示；
         升级上来的（以前就有存档）第一次加载写成美元，看到的数跟以前一样。照 _migrate_split 的先例只写一次配置（存档 meta 打标记；
@@ -842,7 +936,7 @@ class FatfishAlive(Star):
                 self.store.save(force=True)
             if changed:
                 logger.info(
-                    f"{TAG} [省token] 升级：新加的「显示货币」照以前按美元显示（想看人民币：配置 → 省 token →「显示货币」选人民币、"
+                    f"{TAG} [省token] 升级：新加的「显示货币」照以前按美元显示（想看人民币：{_where('plugin:budget.currency')} 选人民币，"
                     "「汇率」按需要改）。WebUI 的配置页要是升级前就开着，在那个页面上再点保存会把这一项盖回默认「人民币」"
                 )
         except Exception as e:  # noqa: BLE001
@@ -880,6 +974,12 @@ class FatfishAlive(Star):
             logger.debug(f"{TAG} [免打扰] 判断出错（当不在免打扰）：{e!r}"[:200])
             return {"on": False, "span": "", "left_min": 0, "spans": [], "tz": "", "tz_from": "", "at_too": False,
                     "bad": [], "error": True}
+        try:  # （v0.7.0「这一阵」）面板设的临时免打扰（所有群）：就当现在在免打扰时段里（被 @ 回不回照配置）
+            u = self._dnd_until(now)
+            if u:
+                st = Q.merge_temp(st, u, now, fk.until_text(u, now, self.clock))
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"{TAG} [免打扰] 读临时免打扰出错（当没设）：{e!r}"[:200])
         try:
             if st.get("on") and not self.alive_on():
                 st["on"], st["off"] = False, True
@@ -896,7 +996,7 @@ class FatfishAlive(Star):
             spans, bad = Q.parse(raw)
             tz, label, ok = Q.make_tz(tzname)
             if bad or not ok:
-                src = " AstrBot 配置里的时区" if tz_from == "astrbot" else "时区"
+                src = " AstrBot 的时区" if tz_from == "astrbot" else "时区"
                 logger.warning(
                     f"{TAG} [免打扰] "
                     + (f"看不懂的时段跳过了：{'、'.join(bad)}（写成 01:00-07:00 这种）" if bad else "")
@@ -937,7 +1037,7 @@ class FatfishAlive(Star):
                 woken=bool(getattr(event, "is_at_or_wake_command", False)),
             )
             if not why:
-                return False
+                return self._hush_stop(event)  # （v0.7.0「这一阵」）先别主动说话：只管这个群，被 @ 一定回
             lm, pt = self.mask.log, self.mask.ptype_of(event)
             gid, name = event.get_group_id(), event.get_sender_name()
             names = member_names(self.shared.recent, f"{event.get_platform_id()}:{gid}", [name])
@@ -961,14 +1061,170 @@ class FatfishAlive(Star):
         return True
 
     def _quiet_for(self, kind, conv, where):
-        """给别的插件的 ask()：免打扰时段里，群里主动说话（冒泡 / 插话 / 接话）说不行 → 原因 / ""。私聊、有人找它的不管"""
+        """给别的插件的 ask()：免打扰时段里，群里主动说话（冒泡 / 插话 / 接话）说不行 → 原因 / ""。私聊、有人找它的不管。
+        （v0.7.0「这一阵」）面板给这个群（或所有群）设了「先别主动说话」也说不行"""
         try:
             if not self.alive_on():
                 return ""
-            return Q.ask_why(self.quiet_now(), kind, conv, where)
+            q = Q.ask_why(self.quiet_now(), kind, conv, where)
+            if q or str(kind) in ("private", "direct"):
+                return q
+            p = fk.parse_umo(conv) if conv else {}
+            if p.get("type") == "group" and p.get("group_id"):
+                gk = f"{p.get('platform_id')}:{p.get('group_id')}"
+                if self.hush_on(gk):
+                    return self.hush_why(gk)
+            return ""
         except Exception as e:  # noqa: BLE001  别的插件调的公开方法：出错当不在免打扰
             logger.debug(f"{TAG} [免打扰] ask 里判断出错：{e!r}")
             return ""
+
+    # ───────── 「这一阵」：面板设的临时设置（v0.7.0 统一做法十一.4，fk.Holds）─────────
+    def hold_key(self, gk):
+        """群聊节奏的群 key（「平台实例:群号」）→「这一阵」用的群键：跟面板「各个群」那一行的 ref 同一个写法（g: + 12 个字母，存档里不放原号）。
+        平台类型学到了才记进内存（不是 QQ 的平台学到以前编号会变）"""
+        gk = str(gk or "")
+        k = self._hk.get(gk)
+        if k is not None:
+            return k
+        pid, _, gid = gk.rpartition(":")
+        if not gid:
+            return ""
+        k = self.mask.gref(gid, self.mask.pt(pid))
+        if pid in self.mask.ptypes or not pid:
+            if len(self._hk) > 2000:
+                self._hk.clear()
+            self._hk[gk] = k
+        return k
+
+    def _hold(self, kind, gk="", now=None, star=True):
+        """这个群（gk 空 = 只看所有群那条）现在有没有这一种临时设置 → Holds 一行 / None。总开关关着 → None（活人感什么都不管）"""
+        try:
+            if not self.alive_on():
+                return None
+            hk = self.hold_key(gk) if gk else ""
+            if hk:
+                return self.holds.active(kind, hk, star=star, now=now)
+            return self.holds.active(kind, now=now) if star else None
+        except Exception as e:  # noqa: BLE001  读不出来：当没设
+            logger.debug(f"{TAG} {HOLD_TAG} 读临时设置出错（当没设）：{e!r}"[:200])
+            return None
+
+    def hush_on(self, gk, now=None):
+        """面板设了这个群（或所有群）「先别主动说话」、还没到点（群聊节奏的冷却认它：core/rhythm.Rhythm.held）"""
+        return self._hold("hush", gk, now) is not None
+
+    def hush_why(self, gk, now=None):
+        """「面板设了先别主动说话（到 16:00）」/「面板设了所有群先别主动说话（到 16:00）」；没设 → 空"""
+        h = self._hold("hush", gk, now)
+        if not h:
+            return ""
+        till = str(h.get("until_text") or "")
+        return f"面板设了{'所有群' if h.get('gk') == '*' else ''}先别主动说话（到{' ' if till[:1].isascii() else ''}{till}）"
+
+    def _hush_stop(self, event):
+        """要叫模型之前（v0.7.0）：这个群「先别主动说话」—— 当成只管这个群、被 @ 一定回的免打扰（Q.stop_why，at_too 关着）：
+        AstrBot 自带的主动回复、别的插件让它说的（fatfish_kind 标了 follow / chat / extra）都拦；@ / 引用 / 唤醒词叫它的照回。→ True = 拦下了"""
+        try:
+            gid = str(event.get_group_id() or "")
+            if not gid:
+                return False
+            gk = f"{event.get_platform_id()}:{gid}"
+            if not self.hush_on(gk):
+                return False
+            why = Q.stop_why({"on": True, "at_too": False}, kind=event.get_extra("fatfish_kind"),
+                             woken=bool(getattr(event, "is_at_or_wake_command", False)))
+            if not why:
+                return False
+            hw = self.hush_why(gk)
+            release_angel(self.context, event, "活人感拦下（先别主动说话）")
+            event.stop_event()
+        except Exception as e:  # noqa: BLE001  判断 / 停不下来：照常回
+            logger.warning(f"{TAG} {HOLD_TAG} 先别主动说话那一步出错（这条照常）：{e!r}"[:200])
+            return False
+        try:
+            logger.info(f"{TAG} {HOLD_TAG} {self.mask.log.gid(gid, self.mask.ptype_of(event))} 没人找它的这一轮不说（{hw}）")
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+    def temp_preset_of(self, gk, now=None):
+        """这个群现在的临时档位（面板「这一阵」设的）→ "quiet" / "chatty" / None：单个群的盖过所有群那条（Mario 12-01 定的）"""
+        h = (self._hold("preset", gk, now, star=False) if gk else None) or self._hold("preset", "", now)
+        if not h:
+            return None
+        return next((k for k, w in PRESET_WHAT.items() if w == h.get("what")), None)
+
+    def temp_preset_of_event(self, event):
+        """群消息：这个群的临时档位；私聊、读不出来 → None（临时档位只管群）"""
+        try:
+            gid = str(event.get_group_id() or "")
+            if not gid or self._is_private(event):
+                return None
+            return self.temp_preset_of(f"{event.get_platform_id()}:{gid}")
+        except Exception:  # noqa: BLE001
+            return None
+
+    def preset_scope(self, x=None):
+        """with self.preset_scope(event 或 群 key): 这一段里档位按这个群的临时档位算（core/conf.temp_preset；没有 = 照配置）"""
+        try:
+            p = self.temp_preset_of(x) if isinstance(x, str) else (self.temp_preset_of_event(x) if x is not None else None)
+        except Exception:  # noqa: BLE001
+            p = None
+        return temp_preset(p)
+
+    def preset_here(self):
+        """现在生效的档位（preset_scope 包着的那一段里是这个群的临时档位）：跟着档位的开关（跟复读、答没人答的求助、回戳）看它"""
+        return effective_preset(self.config)
+
+    def _dnd_until(self, now=None):
+        """面板设的临时免打扰（所有群）到几点（秒级时间戳）；没设 → 0"""
+        try:
+            h = self.holds.active("dnd", now=now)
+            return float(h["until"]) if h else 0.0
+        except Exception:  # noqa: BLE001
+            return 0.0
+
+    def _hold_log(self, event, h):
+        """「这一阵」设 / 撤 / 到点恢复：记一行打码的日志（只有「所有群」或者「群#k3fa」这种编号，没有原号）"""
+        try:
+            where, what, till = str(h.get("where") or ""), str(h.get("what") or ""), str(h.get("until_text") or "")
+            sp = " " if where[-1:].isascii() else ""
+            if event == "add":
+                msg = f"面板设了「{where}{sp}{what}」，到 {till} 自己恢复（面板「这一阵」里能撤销）"
+            elif event == "undo":
+                msg = f"面板撤销了「{where}{sp}{what}」（原来到 {till}）"
+            else:
+                msg = f"「{where}{sp}{what}」到点了，恢复（原来到 {till}）"
+            logger.info(fk.scrub_digits(f"{TAG} {HOLD_TAG} {msg}", "#"))
+        except Exception:  # noqa: BLE001  记日志出错不影响设 / 撤
+            pass
+
+    def _hush_now(self, gk=None, now=None):
+        """设「先别主动说话」的那一刻：这个群（gk 空 = 所有群）正在「聊着」的拉回不主动说话（跟「这次先聊到这」一样，不进收尾冷却），
+        挂着等人答的求助作废"""
+        rm = self.rhythm
+        now = time.time() if now is None else now
+        for g in ([gk] if gk else list(rm.rh.g)):
+            try:
+                if g in rm.rh.g and rm.rh.st(g)["mode"] == "active":
+                    rm.rh.to_lurk(g, now, cool=False)
+                rm.lurk_q.pop(g, None)
+            except Exception:  # noqa: BLE001
+                continue
+        rm._save()
+
+    def _saw_group(self, event):
+        """见过的群（「这一阵」的选群下拉）：群里来消息时记一笔（同一个群一小时只更新一次；原号只在本插件的数据目录里）"""
+        try:
+            gid = str(event.get_group_id() or "")
+            if not gid:
+                return
+            grp = getattr(getattr(event, "message_obj", None), "group", None)
+            name = str(getattr(grp, "group_name", "") or "") if grp is not None else ""
+            self.seen.saw(f"{event.get_platform_id()}:{gid}", name)
+        except Exception:  # noqa: BLE001  记不上只是下拉里少一个群
+            pass
 
     def _astr_profiles(self):
         """AstrBot 的每一份配置文件 → [(名字, 配置)]（默认那份在前）；拿不到就只看默认配置"""
@@ -1030,10 +1286,11 @@ class FatfishAlive(Star):
             res = {"findings": [], "profiles": [], "rules": len(SC.RULES), "conflicts": 0, "suggests": 0, "error": repr(e)[:120]}
         res["at"] = int(time.time())
         self.selfcheck_last = res
-        if log:
+        if log:  # （v0.7.0 十.1）「提示」（AstrBot 的出厂设置这类）不一条条写，汇总里数个数
             logger.info(f"{TAG} [自检] {SC.summary(res)}")
             for f in res["findings"]:
-                (logger.warning if f["level"] == "冲突" else logger.info)(f"{TAG} [自检] {SC.line(f)}")
+                if f["level"] in ("冲突", "建议"):
+                    (logger.warning if f["level"] == "冲突" else logger.info)(f"{TAG} [自检] {SC.line(f)}")
         return res
 
     # ───────── 体检（B12：统一做法三.1～三.6；规则、结构、聊天 / 日志的样子在 core/selfcheck.py）─────────
@@ -1082,22 +1339,22 @@ class FatfishAlive(Star):
         for umo in umos:
             try:
                 ok, why, _ = await asyncio.wait_for(
-                    fk.session_allows(self.context, umo, PLUGIN_NAME, need_llm=True, sp=self.sp), 3.0)
+                    fk.session_allows(self.context, umo, PLUGIN_NAME, need_llm=True, sp=self.sp), 3.0)  # _ = 依据（白名单 / 会话里关的…）
             except Exception:  # noqa: BLE001  查不了的当开着
                 continue
             if not ok:
-                off.append({"where": self.mask.where(umo), "why": fk.clip(why, 30)})
+                off.append({"where": self.mask.where(umo), "why": fk.clip(why, 30), "how": str(_ or "")})
         self._sess_facts, self._sess_at = {"n": len(umos), "off": off}, now
         return self._sess_facts
 
     async def _here_blocked(self, event):
-        """群里发体检：这个群自己是不是被单独关了 AI（能收到指令，本插件就是开着的）→ 原因 / \"\""""
+        """群里发体检：这个群自己是不是被单独关了 AI（能收到指令，本插件就是开着的）→ (原因, 依据) / ("", "")"""
         try:
-            ok, why, _ = await asyncio.wait_for(
+            ok, why, how = await asyncio.wait_for(
                 fk.session_allows(self.context, event.unified_msg_origin, PLUGIN_NAME, need_llm=True, sp=self.sp), 3.0)
-            return "" if ok else str(why or "")
+            return ("", "") if ok else (str(why or ""), str(how or ""))
         except Exception:  # noqa: BLE001
-            return ""
+            return ("", "")
 
     def _llm_tool_count(self):
         """模型能调的函数工具（插件 / MCP 注册的、开着的；AstrBot 内置的不算）有几个：两版都是 get_llm_tool_manager().func_list"""
@@ -1161,7 +1418,9 @@ class FatfishAlive(Star):
         rows = []
         for x in self.yield_reasons():
             gone = [m for m in compat.mods_of(x) if self.yield_reason(m) or self.yield_reason(m, private=True)]
-            rows.append({"label": x[0], "text": compat.scope_text(gone, self._where_map(x)) if gone else "没让（强制开着）"})
+            par = next((compat.parent_of(m) for m in gone if compat.parent_of(m) in ("gather", "rhythm", "budget", "send")), "")
+            rows.append({"label": x[0], "text": compat.scope_text(gone, self._where_map(x)) if gone else "没让（强制开着）",
+                         "force": f"compat.force_{par}" if par else "", "off": (compat.WHY.get(x[0]) or ("", ""))[1]})
         return {"auto": truthy(self.sub("compat").get("auto_yield"), True), "found": rows}
 
     def _fact_models(self):
@@ -1261,14 +1520,15 @@ class FatfishAlive(Star):
         return {"listed": len(listed), "inside": inside, "outside": outside[:10]}
 
     def _fact_here(self, event, blocked=""):
-        """群里发的体检：这个群自己的几样"""
+        """群里发的体检：这个群自己的几样（blocked：_here_blocked 回的 (原因, 依据)，老的调用方给原因字符串）"""
         gid = str(event.get_group_id() or "")
         if not gid:
             return None
+        why, how = (blocked if isinstance(blocked, (tuple, list)) else (blocked, ""))[:2] if blocked else ("", "")
         listed = [str(x) for x in (self.rhythm.conf("groups") or [])]
         return {
             "g": self.mask.gid(gid, self.mask.ptype_of(event)),
-            "blocked": fk.clip(blocked, 30) if blocked else "",
+            "blocked": fk.clip(why, 30) if why else "", "how": str(how or ""),
             "rhythm_listed": bool(listed) and self.active("rhythm"),
             "rhythm_in": gid in listed,
             "gather_skip": self.active("gather") and gid in self.gather._list("skip_groups"),
@@ -1298,6 +1558,9 @@ class FatfishAlive(Star):
             "caps": self.caps or {}, "stats": dict(self.stats),
             "sessions": self._sess_facts,
             "web": {"ok": self.web_ok(), "why": str(getattr(self, "_web_why", "") or "")},  # （复查 S8）面板接口在不在
+            # （v0.7.0 十.1）要处理 / 建议的项下面带 README「常见问题」那一条；「同类插件：认得 N 个，现在装了 M 个」
+            "faq": self._faq if isinstance(getattr(self, "_faq", None), dict) else {},
+            "peers_known": list(compat.KNOWN),
         }
         parts = (
             ("store", lambda: dict(self.store_state(), saved_at=float(getattr(self.store, "_saved_at", 0) or 0))),
@@ -1308,6 +1571,7 @@ class FatfishAlive(Star):
             ("quiet", lambda: {k: self.quiet_now()[k] for k in ("spans", "bad", "tz")}), ("groups", self._fact_groups),
             ("send", lambda: self.send.effective(self.context.get_config())),
             ("late", self.gather.late_state),  # （复查 S20）排队补一句：装了会拦消息的插件时不接走
+            ("temp", lambda: {"n": self.holds.view()["n"], "text": self.holds.text(limit=5)}),  # （v0.7.0）这一阵
             ("astr", lambda: self._fact_astr(event)),
             ("here", lambda: None if private else self._fact_here(event, blocked)),
         )
@@ -1338,28 +1602,32 @@ class FatfishAlive(Star):
         if event is None or self._is_private(event):
             self.checkup_last = res
         if log:
-            self._log_checkup(res)
+            self._log_checkup(res, why=log if isinstance(log, str) else "开机")
         return res
 
-    def _log_checkup(self, res):
-        """开机 / 平台加载好以后：一行汇总（跟上一次一样就不写）+ 每个错误 / 警告一行（同一行这次运行只写一次）"""
-        lns = SC.log_lines(res)
-        if lns and lns[0] != self._ck_head:
-            self._ck_head = lns[0]
-            logger.info(f"{TAG} [体检] {lns[0]}")
-        for ln in lns[1:]:
-            if ln in self._ck_logged:
+    def _log_checkup(self, res, why="开机"):
+        """开机 / 平台加载好以后（十.1，fishkit.check_log）：每个要处理 / 建议一行（同一行这次运行只写一次；提示不写成警告）+ 一行汇总
+        （跟上一次一样就不写）。AstrBot 设置那几条上面的 [自检] 已经一条一行写过了（e2e 按 [自检] 找），这里不重复，汇总照算"""
+        lns = fk.check_log(res, cmd="/活人感 体检", why=why)
+        astr = [x for x in (res or {}).get("items") or [] if x.get("group") == SC.G_ASTR]
+        dup = set(fk.check_log(dict(res, items=astr), cmd="/活人感 体检")[:-1]) if astr else set()
+        for ln in lns[:-1]:
+            if ln in dup or ln in self._ck_logged:
                 continue
             if len(self._ck_logged) > 200:
                 self._ck_logged.clear()
             self._ck_logged.add(ln)
-            (logger.warning if ln.startswith(SC.STATUS_WORD["error"]) else logger.info)(f"{TAG} [体检] {ln}")
+            logger.warning(f"{TAG} [体检] {ln}")
+        tail = lns[-1] if lns else ""
+        if tail and tail != self._ck_head:
+            self._ck_head = tail
+            logger.info(f"{TAG} [体检] {tail}")
 
-    async def checkup_boot(self):
-        """加载时 / on_platform_loaded 以后：查一遍、日志只写问题行"""
+    async def checkup_boot(self, why="开机"):
+        """加载时 / on_platform_loaded 以后：查一遍、日志只写问题行（why：「开机」「平台加载完」写进汇总那一行）"""
         try:
             await self._refresh_sessions(force=True)
-            res = self.run_checkup(log=True)
+            res = self.run_checkup(log=why)
             self._ck_cache[""] = (time.time(), res)
         except Exception as e:  # noqa: BLE001
             logger.debug(f"{TAG} [体检] 开机那一次出错：{e!r}"[:200])
@@ -1408,19 +1676,21 @@ class FatfishAlive(Star):
 
     async def _checkup_text(self, event):
         """体检回的那段话（不管权限、不限频）：私聊 = 全局明细；群里 = 全局 + 这个群（最多 6 条，不列别的群）"""
+        # 十.1 的聊天格式（fishkit.check_chat）：只列要处理 / 建议，群里最多 6 条；提示、正常只数个数
         try:
             await self._refresh_sessions()
+            # （v0.7.0 统一做法十一.2）要处理 / 建议照列，再加最要紧的 2 条提示（标了「新手先做」的在前），最后一行写面板在哪
             if self._is_private(event):
-                text = SC.chat_text(self.checkup_cached(), group=False)
+                text = fk.check_chat(self.checkup_cached(), limit=SC.PRIVATE_MAX, panel=self.web_ok(), tips=2, panel_at=PANEL_AT)
             else:
                 res = self.checkup_cached(event, blocked=await self._here_blocked(event))
-                text = SC.chat_text(SC.view(res, res.get("here") or ""), group=True)
+                text = fk.check_chat(SC.view(res, res.get("here") or ""), limit=SC.GROUP_MAX, panel=self.web_ok(),
+                                     tips=2, panel_at=PANEL_AT)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"{TAG} [体检] 回话出错：{e!r}"[:200])
             text = "体检出错了（只读，不影响使用）：看日志里的 [活人感] [体检]"
-        if not self.web_ok():  # （复查 S8）没有面板：「去面板看」改成私聊拿全部
-            text = (text.replace("全部明细：面板「体检」页。", "全部明细：AstrBot 管理员私聊发「/活人感 体检」。")
-                    .replace("去面板看", "AstrBot 管理员私聊发「/活人感 体检」看全部"))
+        if not self.web_ok():  # （复查 S8）没有面板：多的那几条 AstrBot 管理员私聊发能多看几条
+            text = text.replace("没列出来", "没列出来（AstrBot 管理员私聊发「/活人感 体检」看全部）")
         return fk.scrub_digits(text, "#")
 
     async def checkup_reply(self, event):
@@ -1591,7 +1861,7 @@ class FatfishAlive(Star):
             self._ns_broken = True
             logger.warning(
                 f"{TAG} [流式] 想把这一轮改成不流式、读回来没改上（这个 AstrBot 不认按轮覆盖）：流式的那几轮兜底、[[不说]]、"
-                "发消息照旧管不到 —— 自检会报冲突，去 AstrBot 配置把「流式输出」关掉"
+                "发消息照旧管不到 —— 自检会报冲突，把「流式输出」关掉：" + _where("astrbot:provider_settings.streaming_response")
             )
         return False
 
@@ -1676,7 +1946,8 @@ class FatfishAlive(Star):
              "how": "有 on_plugin_error：群里不发「:(」那句" if hooks.get("on_plugin_error")
              else "没有 on_plugin_error（老版本）：只靠发送前那一步认「:(」开头"},
             {"id": "session", "name": "会话开关", "level": "ok",
-             "how": "读会话管理（4.29：sp 里的会话设置）" if c.get("session_llm_manager") else "读这个会话生效的配置（4.30：会话覆盖）"},
+             "how": "读「自定义规则」里的会话设置（4.29：sp 里的）" if c.get("session_llm_manager")
+             else "读这个会话生效的配置（4.30：管理会话配置映射里的覆盖项）"},
             {"id": "persona", "name": "冷场 / 补救用的人格", "level": "warn" if c.get("persona") in ("default", "none") else "ok",
              "how": {"4.29": "这个会话真用的那个（会话规则 / /persona 切的 / 配置默认）",
                      "4.30": "这个会话真用的那个（会话生效的配置）",
@@ -1764,7 +2035,7 @@ class FatfishAlive(Star):
                         + "；".join(
                             f"{x[0]} → {compat.scope_text(compat.mods_of(x), self._where_map(x))}" for x in found
                         )
-                        + "；只在群里干活的私聊照常；想不让路：配置 → 兼容 → 强制开"
+                        + "；只在群里干活的私聊照常；想两边都开：插件卡片上的齿轮 →「还要调别的」选「跟别的插件一起装」→ 打开对应的「强制开」"
                     )
                 elif not first:
                     logger.info(
@@ -1848,15 +2119,15 @@ class FatfishAlive(Star):
         why = self.yield_reason(name)
         if why and name == "budget":
             return f"（只记账、不拦：装了 {why}）"
-        if name == "gather":  # （B9 alive-02）攒一攒私聊、群里分开让：只让一边的写明另一边照常
+        if name == "gather":  # （B9 alive-02）等他说完再回私聊、群里分开停用：只停一边的写明另一边照常
             whyp = self.yield_reason(name, private=True)
             if why and not whyp:
-                return f"（群里让路：装了 {why}；私聊照常）"
+                return f"（群里停用了，交给 {why}；私聊照常）"
             if whyp and not why:
-                return f"（私聊让路：装了 {whyp}；群里照常）"
+                return f"（私聊停用了，交给 {whyp}；群里照常）"
             if why and whyp and why != whyp:
-                return f"（群里让路：装了 {why}；私聊让路：装了 {whyp}）"
-        return f"（让路：装了 {why}）" if why else ""
+                return f"（群里交给 {why}、私聊交给 {whyp}，都停用了）"
+        return f"（停用了，交给 {why}）" if why else ""
 
     def gather_word(self):
         """/活人感 里攒一攒那一格：两边都在让路 → 不工作；只让一边 → 开（另一边照常，_tag 里写明）"""
@@ -1868,8 +2139,9 @@ class FatfishAlive(Star):
     @filter.custom_filter(_Arrive)
     @filter.event_message_type(filter.EventMessageType.ALL, priority=sys.maxsize - 1)
     async def on_message(self, event: AstrMessageEvent):
-        """每条消息：记一笔 →（B4）4.30 正在回时的免打扰闸门 → 发消息记一笔 → 群聊节奏（要不要接）→ 攒一攒（记内容）
-        →（B4）被 @ / 私聊的这一轮不走流式。都不拦（入口闸门只禁止默认链路、不 stop_event）；出错各自兜住"""
+        """每条消息先过一遍：等他说完再回、群聊节奏（要不要接话）、分段和引用都在这里记一笔。"""
+        # 每条消息：记一笔 →（B4）4.30 正在回时的免打扰闸门 → 发消息记一笔 → 群聊节奏（要不要接）→ 攒一攒（记内容）
+        # →（B4）被 @ / 私聊的这一轮不走流式。都不拦（入口闸门只禁止默认链路、不 stop_event）；出错各自兜住
         if not self.alive_on():
             return
         self.mask.learn(event)  # 记下平台实例是哪种平台（打码时 QQ 和别的平台分开编号）
@@ -1900,6 +2172,7 @@ class FatfishAlive(Star):
         self._steer_gate(event)  # （B4）4.30：这个会话正在回时，免打扰先在这儿判（追加在等待钩子之前就截走）
         self.send.heard(event)
         if event.get_group_id():
+            self._saw_group(event)  # （v0.7.0「这一阵」）见过的群：面板的选群下拉
             await self.rhythm.on_group(event)
             self.send.woke(event)
         self.gather.on_message(event)
@@ -1911,8 +2184,9 @@ class FatfishAlive(Star):
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=-sys.maxsize + 20)
     async def on_message_tail(self, event: AstrMessageEvent):
-        """插件都跑完了：这条不会叫模型的，告诉攒一攒「它不会再来了」；（B4）这一轮在入口被挡了（本插件 / 用 fishkit 的兄弟插件）→
-        替天使之心收口（它在自己的 handler 里登记「处理中」，比我们的入口闸门晚）"""
+        """这条消息别的插件都处理完以后收个尾（不会叫模型的那条不再等）。"""
+        # 插件都跑完了：这条不会叫模型的，告诉攒一攒「它不会再来了」；（B4）这一轮在入口被挡了（本插件 / 用 fishkit 的兄弟插件）→
+        # 替天使之心收口（它在自己的 handler 里登记「处理中」，比我们的入口闸门晚）
         self.gather.on_message_tail(event)
         try:
             fk.release_if_blocked(self.context, event)
@@ -1921,7 +2195,8 @@ class FatfishAlive(Star):
 
     @filter.on_astrbot_loaded()
     async def on_loaded(self):
-        """所有插件都加载完了：马上查一遍有没有同类插件（开机时本插件可能比它们先加载，不然要等 20 秒才让路）"""
+        """所有插件加载完以后：马上查一遍有没有装同类插件。"""
+        # 所有插件都加载完了：马上查一遍有没有同类插件（开机时本插件可能比它们先加载，不然要等 20 秒才让路）
         self._yield_at = 0.0
         try:
             self.yield_reasons()
@@ -1930,31 +2205,35 @@ class FatfishAlive(Star):
 
     @_hook("on_plugin_loaded")
     async def on_plugin_load(self, metadata=None):
-        """（B9 统一做法一.6）别的插件装上 / 启用 / 重载好了：马上重新查让路（不用等 20 秒）。两版都有这个钩子，老版本没有就不挂。
-        （v0.6.1）第一次加载的这次运行里，旧三个插件比本插件晚加载好的：这时再搬它的配置"""
+        """别的插件装上或重载时：马上重新认一遍同类插件。"""
+        # （B9 统一做法一.6）别的插件装上 / 启用 / 重载好了：马上重新查让路（不用等 20 秒）。两版都有这个钩子，老版本没有就不挂。
+        # （v0.6.1）第一次加载的这次运行里，旧三个插件比本插件晚加载好的：这时再搬它的配置
         self._migrate_late(metadata)
         self._recheck_yield(back=metadata)
 
     @_hook("on_plugin_unloaded")
     async def on_plugin_unload(self, metadata=None):
-        """（B9）别的插件卸载 / 停用了：马上重新查。这时它在 AstrBot 的列表里还算启用着（4.29.4 star_manager：先 terminate、
-        调这个钩子，再改 activated），所以按名字先排除它 30 秒"""
+        """别的插件卸掉或停用时：马上重新认一遍同类插件。"""
+        # （B9）别的插件卸载 / 停用了：马上重新查。这时它在 AstrBot 的列表里还算启用着（4.29.4 star_manager：先 terminate、
+        # 调这个钩子，再改 activated），所以按名字先排除它 30 秒
         self._recheck_yield(skip=metadata)
 
     @_hook("on_platform_loaded")
     async def on_platform_ready(self):
-        """（B12 统一做法三.1）平台加载好了（开机时插件比平台先加载：加载时那一次看不到 QQ）：再体检一次，日志只写问题行
-        （同一行这次运行只写一次）。几个平台各来一次"""
+        """QQ 平台加载好以后再体检一次（只把要处理的写进日志）。"""
+        # （B12 统一做法三.1）平台加载好了（开机时插件比平台先加载：加载时那一次看不到 QQ）：再体检一次，日志只写问题行
+        # （同一行这次运行只写一次）。几个平台各来一次
         self._platform_loaded = True
         if self._closed or not self.alive_on():
             return
-        await self.checkup_boot()
+        await self.checkup_boot("平台加载完")
 
     @filter.on_waiting_llm_request(priority=WAIT_PRIORITY)
     async def on_waiting(self, event: AstrMessageEvent):
-        """要叫模型了：攒一攒等 →（被停掉就结束）→ 免打扰（v0.5.0）→（B7）私聊收尾守卫 → 省 token 掷骰子 →（被拦就结束）→ 群聊节奏记「正在回话」
-        （B4）4.29.4 在会话管理里关了本插件：钩子照样来 → 不管；4.30 的唤醒那一轮（定时任务 / 后台任务…，用户自己设的、挡了就再也送不出去）：
-        不攒、不拦（跟入口闸门一样只管真人），只记「正在回话」"""
+        """要叫模型之前：等他说完再回、免打扰、省 token 在这里决定这一轮回不回。"""
+        # 要叫模型了：攒一攒等 →（被停掉就结束）→ 免打扰（v0.5.0）→（B7）私聊收尾守卫 → 省 token 掷骰子 →（被拦就结束）→ 群聊节奏记「正在回话」
+        # （B4）4.29.4 在会话管理里关了本插件：钩子照样来 → 不管；4.30 的唤醒那一轮（定时任务 / 后台任务…，用户自己设的、挡了就再也送不出去）：
+        # 不攒、不拦（跟入口闸门一样只管真人），只记「正在回话」
         if not self.alive_on() or not await self._hook_ok(event):
             return
         if self.is_internal(event):
@@ -1962,12 +2241,13 @@ class FatfishAlive(Star):
             return
         if await self.gather.wait(event):
             return
-        if self._quiet_stop(event):  # （v0.5.0）免打扰时段
+        if self._quiet_stop(event):  # （v0.5.0）免打扰时段；（v0.7.0）面板设的临时免打扰、这个群「先别主动说话」
             return
         if self.rhythm.closing_stop(event):  # （B7 alive-rhythm-03）私聊互道晚安：它已经道过别、这句又只是「晚安 / 嗯嗯」→ 不回
             return
-        if not self.yield_reason("budget", private=self._is_private(event)) and self.budget.gate(event):
-            return
+        with self.preset_scope(event):  # （v0.7.0）这个群的临时档位：省 token 的曲线按那一档算（出了这一段照配置，不串到别的群）
+            if not self.yield_reason("budget", private=self._is_private(event)) and self.budget.gate(event):
+                return
         self.rhythm.mark_busy(event)
         self.send.waiting(event)
         self.gather.queued(event)  # （B9 alive-gather-01）4.29：各道闸都放行了，这一轮去排会话锁 → 记成「排着」（他再补一句就并进去）
@@ -1975,10 +2255,11 @@ class FatfishAlive(Star):
 
     @filter.on_llm_request(priority=FIRST_PRIORITY)
     async def on_llm_req_first(self, event: AstrMessageEvent, req: ProviderRequest):
-        """（B9 alive-gather-01）回话请求的第一步（4.29：这一轮刚拿到会话锁、真要叫模型了）：
-        排队时他又补了一句要回的、已经并进那一轮了 → 这一轮停掉（不叫模型），撤销它在等待钩子里记的省 token 放行、群聊节奏「正在回话」、
-        发消息的等回登记；他补的是不叫模型的话 → 补进这一轮的请求。同步做完、不 await（排在后面的那条在同一轮事件循环里看它开没开始）。
-        会话里关了本插件的那一轮 on_waiting 没记「排着」，这里什么都不做；4.30 不记「排着」，也什么都不做"""
+        """排队时他又补了一句、已经并进上一轮的：这一轮就不再叫模型了。"""
+        # （B9 alive-gather-01）回话请求的第一步（4.29：这一轮刚拿到会话锁、真要叫模型了）：
+        # 排队时他又补了一句要回的、已经并进那一轮了 → 这一轮停掉（不叫模型），撤销它在等待钩子里记的省 token 放行、群聊节奏「正在回话」、
+        # 发消息的等回登记；他补的是不叫模型的话 → 补进这一轮的请求。同步做完、不 await（排在后面的那条在同一轮事件循环里看它开没开始）。
+        # 会话里关了本插件的那一轮 on_waiting 没记「排着」，这里什么都不做；4.30 不记「排着」，也什么都不做
         if not self.alive_on():
             return
         try:
@@ -1991,6 +2272,7 @@ class FatfishAlive(Star):
 
     @filter.on_llm_request(priority=40)
     async def on_llm_req(self, event: AstrMessageEvent, req: ProviderRequest):
+        """叫模型时把群聊节奏、发出去前检查要的几句提示带给模型这一轮。"""
         if not self.alive_on() or not await self._hook_ok(event):
             return
         before = {id(p) for p in (getattr(req, "extra_user_content_parts", None) or [])}
@@ -2007,8 +2289,9 @@ class FatfishAlive(Star):
 
     @filter.on_llm_request(priority=LATE_PRIORITY)
     async def on_llm_req_late(self, event: AstrMessageEvent, req: ProviderRequest):
-        """回话请求的最后一步：防伪造（v0.3.0；AstrBot 的群聊上下文这时候已经加进来了；B5 起也认 AstrBot 自己的段落标记）；
-        （B11 alive-budget-09）省 token 记一下这个会话的人设哈希和对话记录条数（只读不改：缓存命中率低时说得出原因）"""
+        """叫模型前最后一步：防止群友冒充系统提示，顺便记一下这一轮的请求。"""
+        # 回话请求的最后一步：防伪造（v0.3.0；AstrBot 的群聊上下文这时候已经加进来了；B5 起也认 AstrBot 自己的段落标记）；
+        # （B11 alive-budget-09）省 token 记一下这个会话的人设哈希和对话记录条数（只读不改：缓存命中率低时说得出原因）
         if not self.alive_on() or not await self._hook_ok(event):
             return
         self.guard.neutralize(req, set(event.get_extra("alive_parts") or []), event=event)
@@ -2016,7 +2299,8 @@ class FatfishAlive(Star):
 
     @filter.on_llm_response(priority=sys.maxsize - 1)
     async def on_llm_resp(self, event: AstrMessageEvent, resp: LLMResponse):
-        """模型回完：（B6）记工具发过的话 → 省 token 记账（B11：先查这一轮用的哪个模型、走的哪个接口，按模型的价算）→ 兜底"""
+        """模型回完：记账（省 token），看回复是不是空的、是不是报错。"""
+        # 模型回完：（B6）记工具发过的话 → 省 token 记账（B11：先查这一轮用的哪个模型、走的哪个接口，按模型的价算）→ 兜底
         if not self.alive_on() or not await self._hook_ok(event):
             return
         self.note_tool_sends(event)  # （B6）这一轮工具发过的话先记上（兜底要看「这一轮已经说过话」）
@@ -2031,6 +2315,7 @@ class FatfishAlive(Star):
 
     @filter.on_decorating_result(priority=sys.maxsize - 1)
     async def on_decorate(self, event: AstrMessageEvent):
+        """发出去之前：洗掉报错、思考过程、英文草稿这些不该发的。"""
         if not self.alive_on() or not await self._hook_ok(event):
             return
         self.note_tool_sends(event)  # （B6）这一轮工具发过的话先记上（最近群聊里排在最终回复前面；复读要比）
@@ -2040,9 +2325,10 @@ class FatfishAlive(Star):
 
     @filter.on_decorating_result(priority=SPLIT_PRIORITY)
     async def on_decorate_last(self, event: AstrMessageEvent):
-        """（B10 alive-send-01）发送前最后一步（别的插件都改完了：表情包插进来的图、别家的清洗都在里面）：自己分段 ——
-        前几段自己发（经这一轮的薄壳：打字节奏 / 刹车 / 叫停 / 引用照常），最后一段交回 AstrBot 发。只管上过弦的模型回话；
-        出错 / 不该接管的照 AstrBot 原来的样子发"""
+        """发出去之前最后一步：一段回话切成两三条，像人一样分开发。"""
+        # （B10 alive-send-01）发送前最后一步（别的插件都改完了：表情包插进来的图、别家的清洗都在里面）：自己分段 ——
+        # 前几段自己发（经这一轮的薄壳：打字节奏 / 刹车 / 叫停 / 引用照常），最后一段交回 AstrBot 发。只管上过弦的模型回话；
+        # 出错 / 不该接管的照 AstrBot 原来的样子发
         if not self.alive_on():
             return
         try:
@@ -2054,8 +2340,9 @@ class FatfishAlive(Star):
 
     @_hook("on_using_llm_tool", priority=sys.maxsize - 1)
     async def on_llm_tool(self, event: AstrMessageEvent, tool=None, tool_args=None):
-        """（B6 alive-guard-07）模型要调工具了：send_message_to_user 发到当前会话的那几段字先原地洗一遍（tool_args 就是随后执行用的那个 dict，
-        两版都是）；洗空了这次不发（工具回模型一句报错）。别的工具、跨会话、带图的不动。排最前（max-1）：跟发送前那一步一样，别的插件拿到的是洗过的"""
+        """模型用工具往当前会话发消息时，先把那几句洗干净。"""
+        # （B6 alive-guard-07）模型要调工具了：send_message_to_user 发到当前会话的那几段字先原地洗一遍（tool_args 就是随后执行用的那个 dict，
+        # 两版都是）；洗空了这次不发（工具回模型一句报错）。别的工具、跨会话、带图的不动。排最前（max-1）：跟发送前那一步一样，别的插件拿到的是洗过的
         if not self.alive_on() or fk.tool_name(tool) != fk.SEND_TOOL or not await self._hook_ok(event):
             return
         try:
@@ -2065,7 +2352,8 @@ class FatfishAlive(Star):
 
     @_hook("on_llm_tool_respond", priority=sys.maxsize - 1)
     async def on_llm_tool_done(self, event: AstrMessageEvent, tool=None, tool_args=None, tool_result=None):
-        """（B6）工具调完了：send_message_to_user 真发到当前会话的那几句（AstrBot 自己记的）马上记成她说过的话（群聊节奏、复读要比的）"""
+        """模型用工具发出去的话，记成它说过的话。"""
+        # （B6）工具调完了：send_message_to_user 真发到当前会话的那几句（AstrBot 自己记的）马上记成她说过的话（群聊节奏、复读要比的）
         if not self.alive_on() or fk.tool_name(tool) != fk.SEND_TOOL or not await self._hook_ok(event):
             return
         self.note_tool_sends(event)
@@ -2112,8 +2400,9 @@ class FatfishAlive(Star):
 
     @_hook("on_plugin_error", priority=ERR_HOOK_PRIORITY)
     async def on_plugin_err(self, event: AstrMessageEvent, plugin_name=None, handler_name=None, error=None, traceback_text=None):
-        """（B4 alive-guard-02）插件处理这条消息时抛了异常：群里不让 AstrBot 发「:(\\n\\n在调用插件…时出现异常」那句（stop_event），
-        私聊交给发送前那一步换成「回不上时说一声」。挂最低优先级：别的也挂了这个钩子的插件（AstrNa 这类）先拿到"""
+        """别的插件出错时，群里不发那句「:( 在调用插件…时出现异常」。"""
+        # （B4 alive-guard-02）插件处理这条消息时抛了异常：群里不让 AstrBot 发「:(\n\n在调用插件…时出现异常」那句（stop_event），
+        # 私聊交给发送前那一步换成「回不上时说一声」。挂最低优先级：别的也挂了这个钩子的插件（AstrNa 这类）先拿到
         if not self.alive_on():
             return
         try:
@@ -2125,7 +2414,8 @@ class FatfishAlive(Star):
 
     @_hook("on_agent_begin", priority=sys.maxsize - 1)
     async def on_agent_begin(self, event: AstrMessageEvent, run_context=None):
-        """（B4）这个会话开始回了：记「正在回」（4.30 的运行中追加谁的话都并，正在回时群聊节奏不接话、免打扰挪到消息入口）"""
+        """记下这个会话正在回。"""
+        # （B4）这个会话开始回了：记「正在回」（4.30 的运行中追加谁的话都并，正在回时群聊节奏不接话、免打扰挪到消息入口）
         try:
             self.turns.begin(event.unified_msg_origin, token=id(event))
         except Exception:  # noqa: BLE001
@@ -2133,8 +2423,9 @@ class FatfishAlive(Star):
 
     @_hook("on_agent_done", priority=sys.maxsize - 1)
     async def on_agent_done(self, event: AstrMessageEvent, run_context=None, response=None):
-        """（B4）这一轮回完了（4.30：报错、叫停也来；4.29.4：接口报错不来，靠 BUSY_TTL 超时）：清掉「正在回」；
-        报错了 → 兜底计数、按完整原文分类；4.30 调过工具的 → 记一笔「前几次的用量拿不到」"""
+        """这一轮回完了：清掉「正在回」，模型报错的记一笔。"""
+        # （B4）这一轮回完了（4.30：报错、叫停也来；4.29.4：接口报错不来，靠 BUSY_TTL 超时）：清掉「正在回」；
+        # 报错了 → 兜底计数、按完整原文分类；4.30 调过工具的 → 记一笔「前几次的用量拿不到」
         try:
             self.turns.end(event.unified_msg_origin, token=id(event))
         except Exception:  # noqa: BLE001
@@ -2163,12 +2454,14 @@ class FatfishAlive(Star):
 
     @filter.after_message_sent(priority=sys.maxsize - 1)
     async def after_sent_first(self, event: AstrMessageEvent):
-        """这一轮的话都发完了：发消息模块上的弦先卸掉（总开关关了也要卸）；（B10）自己分段的那一轮先把 result.chain 换回整段
-        真发出去的（别的插件在 after_message_sent 里读结果照样看得到整段）"""
+        """这一轮的话都发完了：收起分段和引用的临时设置。"""
+        # 这一轮的话都发完了：发消息模块上的弦先卸掉（总开关关了也要卸）；（B10）自己分段的那一轮先把 result.chain 换回整段
+        # 真发出去的（别的插件在 after_message_sent 里读结果照样看得到整段）
         self.send.after_sent(event)
 
     @filter.after_message_sent(priority=50)
     async def after_sent(self, event: AstrMessageEvent):
+        """发完以后记下它刚说了什么（群聊节奏、不复读自己用）。"""
         if self.session_reset(event):  # （B7 alive-rhythm-09）/reset、/new 成功了：先清本插件按会话留的东西，这句回执也不算她说过话
             return
         if not self.alive_on() or not await self._hook_ok(event):
@@ -2240,7 +2533,10 @@ class FatfishAlive(Star):
                 return False, q
             if not self.active("budget"):
                 return True, ""
-            return self.budget.ask(kind, conv=conv, uid=uid, name=name, where=where)
+            p = fk.parse_umo(conv) if conv else {}
+            gk = f"{p.get('platform_id')}:{p.get('group_id')}" if p.get("type") == "group" and p.get("group_id") else ""
+            with self.preset_scope(gk or None):  # （v0.7.0）那个群的临时档位
+                return self.budget.ask(kind, conv=conv, uid=uid, name=name, where=where)
         except Exception as e:  # noqa: BLE001  公开方法：出错不往外抛
             logger.debug(f"{TAG} 别的插件问 ask() 出错（当没拦）：{e!r}"[:200])
             return True, ""
@@ -2324,11 +2620,12 @@ class FatfishAlive(Star):
 
     @filter.command("活人感")
     async def cmd_alive(self, event: AstrMessageEvent, sub: str = ""):
-        """看活人感的状态：哪些模块开着、有没有让路、今天的数（AstrBot 管理员）；/活人感 体检：通用 + AstrBot 设置 + 活人感自己的
-        （群主 / 群管理员在本群也能看）；/活人感 自检：留作别名（AstrBot 管理员照旧回老的那段）；/活人感 排障：只回一句去面板导出（B13）。
-        （B12）权限在函数里判：体检要给群主 / 群管理员看，指令上不能再挂 ADMIN。群里的指令回复：5 位以上的数字一律换成 #。
-        （复查 M1）这次不回（30 秒限频、没权限那句被限频、AstrBot 关了「没权限时回一句」）也要 stop_event：既不发东西又不停，
-        AstrBot 会把「/活人感 体检」当成跟它聊天、叫默认模型回进群（两版 process_stage/stage.py 都这样；以前挂 ADMIN 时由唤醒阶段停）"""
+        """看活人感现在的状态；「/活人感 体检」查哪里没配好（群主、群管理员在本群也能看），「/活人感 排障」导出排障信息。"""
+        # 看活人感的状态：哪些模块开着、有没有让路、今天的数（AstrBot 管理员）；/活人感 体检：通用 + AstrBot 设置 + 活人感自己的
+        # （群主 / 群管理员在本群也能看）；/活人感 自检：留作别名（AstrBot 管理员照旧回老的那段）；/活人感 排障：只回一句去面板导出（B13）。
+        # （B12）权限在函数里判：体检要给群主 / 群管理员看，指令上不能再挂 ADMIN。群里的指令回复：5 位以上的数字一律换成 #。
+        # （复查 M1）这次不回（30 秒限频、没权限那句被限频、AstrBot 关了「没权限时回一句」）也要 stop_event：既不发东西又不停，
+        # AstrBot 会把「/活人感 体检」当成跟它聊天、叫默认模型回进群（两版 process_stage/stage.py 都这样；以前挂 ADMIN 时由唤醒阶段停）
         s = str(sub or "").strip()
         if s in CHECKUP_WORDS:
             rep = await self.checkup_reply(event)
@@ -2384,35 +2681,44 @@ class FatfishAlive(Star):
         bt = self.budget.b.today()
         npass, nskip = sum(bt["pass"].values()), sum(bt["skip"].values())
         w = self.budget.b.curve(self.budget.b.spent())
-        try:  # （B12）第一行带上体检的汇总（60 秒缓存；体检自己出错不连累状态）
-            ck = " · " + SC.status_line(self.checkup_cached())
+        try:  # （B12）第一行带上体检的汇总（60 秒缓存；体检自己出错不连累状态；十.1 的写法：fishkit.check_status_line）
+            items = list((self.checkup_cached() or {}).get("items") or [])
+            ck = " · " + fk.check_status_line(fk.check_counts(items), "/活人感 体检")
         except Exception:  # noqa: BLE001
             ck = ""
         lines = [
             f"鱼力max · 活人感 v{VERSION}（档位：{self.preset_name()}）"
             + ("" if self.alive_on() else "（总开关关着：什么都不做）") + ck,
-            f"攒一攒：{self.gather_word()}{self._tag('gather')}　群聊节奏：{'开' if self.active('rhythm') else '不工作'}{self._tag('rhythm')}",
-            f"省 token：{self._budget_word()}　兜底：{'开' if self.active('guard') else '不工作'}{self._tag('guard')}",
+        ]
+        try:  # （v0.7.0 统一做法十一.6）看状态的指令第一行下面写现在的临时设置（面板「这一阵」设的，到点自己恢复）
+            ht = self.holds.text(limit=4)
+            if ht:
+                lines.append(ht + "（面板「这一阵」里能撤销）")
+        except Exception:  # noqa: BLE001
+            pass
+        lines += [
+            f"等他说完再回：{self.gather_word()}{self._tag('gather')}　群聊节奏：{'开' if self.active('rhythm') else '不工作'}{self._tag('rhythm')}",
+            f"省 token：{self._budget_word()}　发出去前检查：{'开' if self.active('guard') else '不工作'}{self._tag('guard')}",
         ]
         found = self.yield_reasons() if self.alive_on() else []
         for x in found:
             gone = [m for m in compat.mods_of(x) if self.yield_reason(m) or self.yield_reason(m, private=True)]
             if gone:
-                lines.append(f"因为装了 {x[0]}，{compat.scope_text(gone, self._where_map(x))}已让路")
+                lines.append(f"装了 {x[0]}：{compat.scope_text(gone, self._where_map(x))}停用了（交给它）")
         lines.append(
-            f"今天：攒了 {g['merges']} 次（省 {g['saved']} 次调用；还排着他撤回了、没回 {g['recall_skip']} 轮）· "
-            f"接话 {r.get('follow', 0)} 次 / 挑着接 {r.get('chat', 0)} 次 / "
+            f"今天：等他说完合并了 {g['merges']} 次（省 {g['saved']} 次调用；还排着他撤回了、没回 {g['recall_skip']} 轮）· "
+            f"接话 {r.get('follow', 0)} 次 / 插话 {r.get('chat', 0)} 次 / "
             f"想了想没接 {r.get('silent', 0)} 次 · 省 token 回了 {npass} 次、跳过 {nskip} 次（现在意愿 {w:.0%}）"
         )
         b8 = {k: int(r.get(k, 0) or 0) for k in ("repeat", "lurk", "poke_back", "stale", "burst", "line_stale", "line_dup")}
         if any(b8.values()):  # （B8）自己开口要克制：今天有过才多这一行
             lines.append(
-                f"群聊节奏（今天）：跟复读 {b8['repeat']} 次 · 观望插话 {b8['lurk']} 次 · 回戳 {b8['poke_back']} 次 · "
-                f"插话插晚了没发 {b8['stale']} 次 · 5 分钟总闸拦下 {b8['burst']} 次 · 冷场 / 收尾想好了没发 {b8['line_stale'] + b8['line_dup']} 次"
+                f"群聊节奏（今天）：跟复读 {b8['repeat']} 次 · 答没人答的求助 {b8['lurk']} 次 · 回戳 {b8['poke_back']} 次 · "
+                f"插话插晚了没发 {b8['stale']} 次 · 5 分钟说太多拦下 {b8['burst']} 次 · 冷场 / 收尾想好了没发 {b8['line_stale'] + b8['line_dup']} 次"
             )
         cats = self.guard.cats_text()
         lines.append(
-            f"兜底：拦下报错 {gd['errors']} 次" + (f"（{cats}）" if cats else "")
+            f"发出去前检查：拦下报错 {gd['errors']} 次" + (f"（{cats}）" if cats else "")
             + f" · 补了空回复 {gd['rescued']} 次 · 去客服腔 {gd['tone']} 次"
             + (f" · 插件报错没发到群里 {gd['plugin_err']} 次" if gd.get("plugin_err") else "")
         )
@@ -2422,15 +2728,15 @@ class FatfishAlive(Star):
         lines.append(self._spend_line())
         sd, sc = self.send.today(), self.send.conf
         split_y = self.yield_reason("send_split")
-        split_w = (f"关（装了 {split_y}，让它分）" if split_y and sc("self_split")
+        split_w = (f"关（装了 {split_y}，交给它分）" if split_y and sc("self_split")
                    else (f"开（最多 {self.send._split_max()} 条）" if sc("self_split") else "关"))
         avg = f"，平均 {sd['split_segs'] / sd['split']:.1f} 段" if sd.get("split") else ""
-        try:  # （B12 alive-send-09）开着却没在管的那几样（原因在体检「发消息」那一条）
+        try:  # （B12 alive-send-09）开着却没在管的那几样（原因在体检「分段和引用」那一条）
             dead = [r["name"] for r in self.send.effective(self.context.get_config()) if r["on"] and not r["live"]]
         except Exception:  # noqa: BLE001
             dead = []
         lines.append(
-            f"发消息{'' if self.active('send') else '（不工作）'}：自己分段{split_w} · 打字节奏{'开' if sc('typing_human') else '关'} · "
+            f"分段和引用{'' if self.active('send') else '（不工作）'}：自己分段{split_w} · 打字节奏{'开' if sc('typing_human') else '关'} · "
             f"打字刹车{'开' if sc('typing_brake') else '关'} · 撤回 / 算了叫停{'开' if sc('halt') else '关'} · "
             f"群里引用 {QUOTE_LABEL.get(sc('quote_mode'), sc('quote_mode'))}；"
             f"今天自己分段 {sd.get('split', 0)} 轮{avg} · 刹车 {sd['braked']} 次 · 叫停 {sd['halted']} 次（没发 {sd['halt_segs']} 段）· "
@@ -2439,28 +2745,20 @@ class FatfishAlive(Star):
         )
         it = self.rhythm.it_daily.today(time.strftime("%Y-%m-%d"))
         mode = self.rhythm.conf("inner_mode")
-        lines.append(
-            f"接话打分（{inner.MODE_NAME.get(mode, mode)}，线 {self.rhythm.conf('inner_threshold'):g}）：今天打了 {it['scored']} 次 · "
-            f"打分说接 {it['it_take']} / 不接 {it['it_skip']} / 拿不准 {it['it_ask']} · 实际接了 {it['now_take']}"
-            + (
-                f" · 打分会多接 {it['it_more']}、会少接 {it['it_less']}"
-                if mode == "shadow"
-                else ""
+        if mode == "live":  # （v0.7.0 十.7）接话打分是实验功能：默认（影子）不显示这一行，打开「生效」的才写
+            lines.append(
+                f"接话打分（{inner.MODE_NAME.get(mode, mode)}，线 {self.rhythm.conf('inner_threshold'):g}）：今天打了 {it['scored']} 次 · "
+                f"打分说接 {it['it_take']} / 不接 {it['it_skip']} / 拿不准 {it['it_ask']} · 实际接了 {it['now_take']}"
+                + f" · 没接后来又 @ 它 {it['at_after']} · 接了模型选不说 {it['silent']}"
             )
-            + f" · 没接后来又 @ 它 {it['at_after']} · 接了模型选不说 {it['silent']}"
-        )
         q = self.quiet_now()
         lines.append(
             (f"免打扰：{'、'.join(q['spans'])}（{q['tz']}）" if q["spans"] else "免打扰：没设")
-            + (f" · 现在在免打扰（还有 {q['left_min']} 分钟）" if q["on"] else "")
+            + ((f" · 现在在免打扰（{q['span']}，面板设的，还有 {q['left_min']} 分钟）" if q.get("temp")
+                else f" · 现在在免打扰（还有 {q['left_min']} 分钟）") if q["on"] else "")
             + (" · 被 @ 也不回" if q["spans"] and q["at_too"] else "")
             + (f" · 今天拦下 {self.stats.get('quiet', 0)} 次" if self.stats.get("quiet") else "")
         )
-        sc = self.selfcheck_last
-        if sc:
-            lines.append(
-                f"自检：{sc.get('conflicts', 0)} 项冲突、{sc.get('suggests', 0)} 项建议（发「/活人感 自检」看详细）"
-            )
         lines.append(f"AstrBot：{self.caps_line()}")  # （B4）这一版各走的哪一路
         return "\n".join(lines)
 
@@ -2500,7 +2798,7 @@ class FatfishAlive(Star):
 
     def trace_state(self, full=False, limit=None):
         """面板总览「最近没回的 @ / 私聊」：新的在前；人只给名字首字 + 编号，群只给编号；full=True 时同一条里加 raw_id / raw_name / raw_gid。
-        reasons：每种原因码卡在哪一关、怎么办、去哪改（「本插件配置 → 分组 →「中文名」」，从 _conf_schema.json 现算）"""
+        reasons：每种原因码卡在哪一关、怎么办、去哪改（fishkit 的位置表：「插件卡片上的齿轮 → …」/ AstrBot 那边的点法）"""
         pm, rows = self.mask, []
         for r in self.trace.list(limit=limit):
             out = {k: r.get(k) for k in ("t", "code", "stage", "why", "cat", "via", "where", "gref", "text", "real", "n")}
@@ -2513,9 +2811,10 @@ class FatfishAlive(Star):
                     out["raw_gid"] = str(raw).rpartition(":")[2]
             rows.append(out)
         reasons = {}
+        ver = str((self.caps or {}).get("astrbot") or "")
         for x in TR.reason_rows():
-            try:
-                where = SC.plugin_where(x["ref"], self._schema) if x["ref"] else ""
+            try:  # （v0.7.0 十一.1）去哪改：fishkit 的位置表（本插件配置 / AstrBot 的模型提供商、日志）
+                where = SC.where_of(x["ref"], self._schema, ver) if x["ref"] else ""
             except Exception:  # noqa: BLE001
                 where = ""
             reasons[x["code"]] = dict(x, where=where)
@@ -2548,8 +2847,38 @@ class FatfishAlive(Star):
         return out
 
     def spend_page(self):
-        """花费页（统一做法四.5）：只有数，没有原话、没有号码"""
+        """花了多少（统一做法四.5；v0.7.0 十.2 面板外壳读 brief / rows / money / notes）：只有数，没有原话、没有号码。
+        老字段（total、head、每行的 used / max / tok / d7 / trip / after）照留；外壳要的另加：
+        brief {calls, cap, money: "¥x" / "", off}、每行 {use, today_text, paused, tokens_text, d7_text, after_cap, model}、
+        money「约 ¥x」（花了钱才写）、notes（表下面的小字）"""
         page = self.spend.page(self._model_texts())
+        tot = page.get("total") or {}
+        try:
+            fm = self._fact_models()
+        except Exception:  # noqa: BLE001
+            fm = {}
+        for r in page.get("rows") or []:
+            used, mx = int(r.get("used") or 0), int(r.get("max") or 0)
+            tok = r.get("tok")
+            r["use"] = str(r.get("name") or "")
+            m, cc, tail = fm.get(str(r.get("feat") or "")) or {}, r.get("chat_cap"), ""
+            if (cc is not None and r.get("route") != "decision" and not str(m.get("pid") or "")
+                    and str(m.get("fallback")) == "chat" and 0 <= int(cc) < mx):
+                # （v0.7.0 十一.7）面板写实际上限：没另选模型、也没有判断模型那一路时，全走对话模型、按更低的上限算
+                # （有判断模型那一路时两路共用上限、对话模型那一路的上限写在「到上限以后」里）
+                mx, tail = int(cc), "（没另选模型）"
+            r["today_text"] = (f"{fk.fmt_count(used)} / {fk.fmt_count(mx)}" if mx else fk.fmt_count(used)) + tail
+            r["paused"] = str(r.get("trip") or "")
+            r["tokens_text"] = (str(r.get("no_tok") or "—") if tok is None
+                                else fk.fmt_count(sum(int(tok.get(k) or 0) for k in ("in", "hit", "out"))))
+            r["d7_text"] = f"{fk.fmt_count(int(((r.get('d7') or {}).get('calls')) or 0))} 次"
+            r["after_cap"] = str(r.get("after") or "")
+        usd = float(tot.get("usd") or 0)
+        money = fk.money_cny(usd) if usd > 0 else ""
+        page["brief"] = {"calls": int(tot.get("used") or 0), "cap": int(tot.get("max") or 0), "money": money, "off": False}
+        page["money"] = f"约 {money}" if money else ""
+        page["notes"] = [x for x in (str(page.get("head") or ""), str(page.get("note") or "")) if x]
+        page["note"] = "默认会额外调模型的三样：接话判断、冷场 / 收尾、空回救援（话像没说完要开了问模型才调），每样每天有上限。"
         return _scrub_tree(page)
 
     def caps_text(self):
@@ -2611,6 +2940,7 @@ class FatfishAlive(Star):
                             f"AstrBot：{self.astrbot_version() or '?'}（测过 4.29.4、4.30.0-beta.2）",
                             f"能力：{self.caps_line()}"])
         sec("总开关和档位", self._export_preset)
+        sec("这一阵（面板设的临时设置）", lambda: [self.holds.text(limit=10) or "没有：全按配置走"])
         sec("各模块和让路", self._export_mods)
         sec("体检", self._export_checkup)
         sec("兜底拦下的报错（今天）", self._export_guard)
@@ -2753,6 +3083,16 @@ class FatfishAlive(Star):
             out["alive"]["checkup"] = self.checkup_last = clean
         out["version"] = VERSION
         out["astrbot"] = out["alive"].get("astrbot") or ""
+        # （v0.7.0 统一做法十一.3 / 十一.4）外壳读的几样：「这一阵」现在临时生效的（fk.Holds.view：只有 ref 和打码的编号）、
+        # 见过的群（选群下拉；full=1 才带原号）、面板改过又被配置弹窗盖回去的、服务器的秒级时间（算还剩多久）
+        now = time.time()
+        out["holds"] = self.holds.view(now)
+        out["seen"] = self.seen.view(full=full)
+        try:
+            out["conf_overridden"] = self._confedit().overridden(now)
+        except Exception:  # noqa: BLE001
+            out["conf_overridden"] = []
+        out["at"] = int(now)
         return out
 
     def _snapshot(self, full):
@@ -2795,8 +3135,7 @@ class FatfishAlive(Star):
                 },
                 "quiet": self.quiet_now(),
                 "selfcheck": self.selfcheck_last,
-                "checkup": self.checkup_last,  # （B12）体检（统一做法三.2 的结构；面板「体检」页用，B13 画）
-                "faq": self._faq,
+                "checkup": self.checkup_last,  # （B12）体检（统一做法三.2 的结构；面板的状态块读 doctor 接口，这份给导出 / 老的调用方）
                 "privacy": self.privacy_state(),
                 "store": self.store_state(),  # （B3）存档读坏了用了备份 / 读不了只读
                 "compat": self.compat_state(),  # （B4）开机探到的 AstrBot 能力、各走哪一路、今天的计数（B12 体检 / B13 面板用）
@@ -2844,12 +3183,67 @@ class FatfishAlive(Star):
         return {"status": "ok", "data": self.snapshot(full=full)}
 
     async def web_doctor(self):
-        """（B12 统一做法四.2）体检：GET doctor → 三.2 的结构（60 秒缓存；面板「重新检查」走 action 的 op=checkup）"""
+        """面板的状态块和「体检明细」（B12 统一做法四.2；v0.7.0 十.2）：GET doctor → 三.2 的结构 + headline（一句话状态，
+        fishkit.check_headline：跟 /活人感 第一行同一句）+ peers（认得 / 装了的同类插件）；要处理 / 建议的项带 faq。
+        60 秒缓存；?refresh=1 =「重新检查」（不用缓存，至少隔 CK_REFRESH_GAP 秒）"""
+        refresh = False
         try:
-            await self._refresh_sessions()
+            from astrbot.api.web import request
+
+            refresh = self._want_full(request.query.get("refresh"))
+        except Exception:  # noqa: BLE001  拿不到参数：用缓存
+            refresh = False
+        try:
+            await self._refresh_sessions(force=refresh)
         except Exception:  # noqa: BLE001
             pass
-        return {"status": "ok", "data": _scrub_tree(self.checkup_cached())}  # （复查 M7）出口统一去长数字
+        hit = self._ck_cache.get("")
+        fresh = refresh and not (hit and time.time() - hit[0] < CK_REFRESH_GAP)
+        return {"status": "ok", "data": self.doctor_data(max_age=0 if fresh else CK_CACHE_SEC)}
+
+    def doctor_data(self, max_age=CK_CACHE_SEC):
+        """doctor 接口的数据：体检结构 + headline（出口统一去长数字，复查 M7）+（v0.7.0 统一做法十一.2）每一项的「去改」：
+        fk.check_attach 从 ref 推 —— 白名单（CONF_PANEL）里的项面板就地画控件（选模型的下拉带 models），别的给复制直达地址 + 点法。
+        go 里有现在的值：不进体检缓存，每次现算；放在打码之后（模型 id、直达地址原样给，不是群友的数据）"""
+        res = dict(self.checkup_cached(max_age=max_age))
+        items = list(res.get("items") or [])
+        res["headline"] = fk.check_headline(fk.check_counts(items), items)
+        out = _scrub_tree(res)
+        try:
+            out = fk.check_attach(out, schema=self._schema, plugin=PLUGIN_NAME, name=DISPLAY_NAME, conf=self._confedit(),
+                                  models=fk.model_choices(self.context, value=self._model_value()))
+        except Exception as e:  # noqa: BLE001  「去改」出不来：体检照常给
+            logger.debug(f"{TAG} [体检] 补「去改」出错：{e!r}"[:200])
+        return out
+
+    # ───────── 面板改本插件配置（v0.7.0 统一做法十一.3，fk.ConfEdit）─────────
+    def _confedit(self):
+        """面板改本插件配置（fk.ConfEdit：只认 CONF_PANEL 里的键，按 schema 校验，save_config 不重载插件，记下面板改过的）"""
+        if self._conf is None:
+            self._conf = fk.ConfEdit(self.config, self._schema, CONF_PANEL, store=self.store, context=self.context,
+                                     on_change=self._conf_log)
+        return self._conf
+
+    def _conf_log(self, r):
+        """面板改了配置：记一行审计日志（改了哪一项、原来是什么），体检缓存作废（下次读就是新的；配置各模块每次现读）"""
+        self._ck_cache.clear()
+        self._quiet_cache = (None, None)
+        lab, a, b = r.get("label"), r.get("old_text"), r.get("new_text")
+        logger.info(fk.scrub_digits(f"{TAG} [面板] 面板里改了配置「{lab}」：{a} → {b}（save_config，不用重载插件）", "#"))
+
+    def _model_value(self):
+        """选模型的下拉标「现在找不到」用：白名单里选了、又找不到的那个模型 id；都在 → 接话判断选的那个"""
+        vals = []
+        for k in CONF_PANEL:
+            node = (self._schema.get(k.split(".")[0]) or {}).get("items", {}).get(k.split(".")[-1]) if "." in k else None
+            if isinstance(node, dict) and str(node.get("_special") or "").startswith("select_provider"):
+                v = str(self.sub(k.split(".")[0]).get(k.split(".")[-1]) or "").strip()
+                if v:
+                    vals.append(v)
+        for v in vals:
+            if self._provider_ok(v) is False:
+                return v
+        return str(self.sub("alive").get("judge_provider_id") or "").strip()
 
     async def web_spend(self):
         """（B13 统一做法四.5）花费页：GET spend → 每种用途一行（只有数，没有原话、没有号码）"""
@@ -2879,6 +3273,79 @@ class FatfishAlive(Star):
             logger.warning(f"{TAG} 导出排障信息出错：{e!r}"[:200])
             return {"status": "error", "message": "导出排障信息出错了（看日志里的 [活人感]）"}
 
+    def _web_conf(self, op, body):
+        """面板改配置：set_conf {key, value}（fk.ConfEdit：只认 CONF_PANEL，按 schema 校验，save_config 不重载插件）/
+        conf_ack {key}（「知道了」）→ 新的 state + msg（+ undo：改回原来的值）"""
+        full = self._want_full(body.get("full"))
+        if op == "set_conf":
+            r = self._confedit().set(str(body.get("key") or ""), body.get("value"))
+            if not r.get("ok"):
+                return {"status": "error", "message": r.get("msg") or "没改成"}
+            data = self.snapshot(full=full)
+            data["msg"] = r["msg"]
+            if r.get("undo"):
+                data["undo"] = r["undo"]
+            return {"status": "ok", "data": data}
+        key = str(body.get("key") or "")
+        if key not in CONF_PANEL:
+            return {"status": "error", "message": "不认识这一项：刷新一下页面再试"}
+        self._confedit().ack(key)
+        self.store.save(force=True)
+        data = self.snapshot(full=full)
+        data["msg"] = "好，这一项不再提示。"
+        return {"status": "ok", "data": data}
+
+    def _web_hold(self, op, body):
+        """「这一阵」（fk.Holds）：hold {kind: hush / preset / dnd, scope: "*" 或群的 ref, hours | until: "morning", preset?} /
+        unhold {id}。只认 ref（原群号、「平台:群号」一律回「没有这个群」）；免打扰只有所有群。设完马上写盘（重启、重载照样在）"""
+        full = self._want_full(body.get("full"))
+        now = time.time()
+        ro = "（存档现在只读：重启会丢）" if getattr(self.store, "readonly", False) else ""
+        if op == "unhold":
+            hid = str(body.get("id") or "")
+            if not hid.startswith(tuple(k + "|" for k in HOLD_KINDS)):
+                return {"status": "error", "message": "不认识这一条：刷新一下页面再试"}
+            r = self.holds.undo(hid, now=now)
+            self.store.save(force=True)
+            data = self.snapshot(full=full)
+            data["msg"] = r["msg"] + ro
+            return {"status": "ok", "data": data}
+        kind = str(body.get("kind") or "")
+        if kind not in HOLD_KINDS:
+            return {"status": "error", "message": f"不认识的操作「{fk.clip(kind, 20)}」：刷新一下页面再试"}
+        if not self.alive_on():
+            return {"status": "error", "message": "「开启 鱼力max · 活人感」关着：设了也不生效（先打开它：" + _where("plugin:alive.enabled") + "）"}
+        scope = "*" if kind == "dnd" else str(body.get("scope") or "*")
+        gk, hk, show = "", "*", "所有群"
+        if scope != "*":
+            gk = self.seen.from_ref(scope) or self.rhythm._gk_of_ref(scope)
+            if not gk:
+                return {"status": "error", "message": "没有这个群（面板只认列表里的群）：刷新一下页面再选"}
+            hk, show = self.hold_key(gk), self.mask.gk(gk)
+        what = None
+        if kind == "preset":
+            pv = str(body.get("preset") or "")
+            if pv not in TEMP_PRESETS:
+                return {"status": "error", "message": "临时档位只有「安静」「话多」两种（长期的去配置页改「档位」）"}
+            what = PRESET_WHAT[pv]
+        r = self.holds.add(kind, hk, hours=body.get("hours"), until=body.get("until"), show=show, what=what, now=now)
+        if not r.get("ok"):
+            return {"status": "error", "message": r.get("msg") or "没设上"}
+        if kind == "hush":
+            self._hush_now(gk or None, now)
+            note = "@ / 引用 / 唤醒词叫它的照回；不接话、不插话、不冷场试探。"
+        elif kind == "preset":
+            note = ("「话多」盖不过免打扰、群管说了算和「先别主动说话」。" if what == PRESET_WHAT["chatty"]
+                    else "跟着档位的那几样（跟复读、答没人答的求助、回戳）也按「安静」。")
+        else:
+            at_too = bool(self.quiet_now(now).get("at_too"))
+            note = "所有群没 @ 的都不接；被 @ " + ("也不回（配置里开着「免打扰时被 @ 也不回」）。" if at_too else "照回。")
+        self.store.save(force=True)
+        data = self.snapshot(full=full)
+        data["msg"] = r["msg"] + note + ro
+        data["undo"] = r["undo"]
+        return {"status": "ok", "data": data}
+
     async def web_action(self):
         from astrbot.api.web import request
 
@@ -2894,7 +3361,7 @@ class FatfishAlive(Star):
     def do_action(self, body):
         """面板的按钮（POST action）。按钮一律传编号 / ref，后端自己映射回原号；带 full=1 的回同一份带原号的状态。
         （B13 统一做法四.6）op 白名单（PANEL_OPS），白名单外的回一句人话；老写法照认：m=budget do=… / m=rhythm op=lurk|uncool（gk 或 ref）/
-        m=alive op=selfcheck|checkup。面板不改 AstrBot 和插件配置（只读 + 插件自己的状态）"""
+        m=alive op=selfcheck|checkup。面板不改 AstrBot 的设置；本插件配置只改 set_conf 白名单里的（CONF_PANEL，v0.7.0 十一.3）"""
         body = body if isinstance(body, dict) else {}
         op = str(body.get("op") or "")
         if op == "reveal":  # 「显示完整号码」：只认发出去过的 ref，一次最多 50 个，不写号码进日志
@@ -2904,6 +3371,10 @@ class FatfishAlive(Star):
             return {"status": "ok", "data": {"text": self.export_text(), "filename": EXPORT_NAME}}
         if op == "tip_off":  # （B13）关掉「开始使用」那一行（记进存档，不用浏览器存储）
             return self._tip_off()
+        if op in ("set_conf", "conf_ack"):  # （v0.7.0 十一.3）面板改本插件配置（白名单 CONF_PANEL）
+            return self._web_conf(op, body)
+        if op in ("hold", "unhold"):  # （v0.7.0 十一.4）「这一阵」
+            return self._web_hold(op, body)
         if self._want_full(body.get("full")):
             self._note_full("action")
         m = str(body.get("m") or "")

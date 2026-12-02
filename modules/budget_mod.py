@@ -33,6 +33,7 @@ from collections import OrderedDict
 from astrbot.api import logger
 
 from .. import fishkit as fk
+from ..core import selfcheck as SC
 from ..core.angel import release_angel
 from ..core.budget import (
     DEFAULTS,
@@ -666,7 +667,8 @@ class BudgetMod:
             if why and (c["group_daily_usd"] > 0 or c["user_daily_usd"] > 0):
                 lines.append(f"（装了 {why}：按群 / 按人的每日上限让给它管，这边只记账）")
             if c["currency"] == "CNY":
-                lines.append(f"金额按人民币显示（1 美元 = {c['fx_rate']:g} 元，配置里「汇率」手填的）；配置里的价格、上限照旧按美元填")
+                lines.append(f"金额按人民币显示（1 美元 = {c['fx_rate']:g} 元，汇率在 {SC.where_of('plugin:budget.fx_rate')}）；"
+                             "配置里的价格、上限照旧按美元填")
         except Exception as e:  # noqa: BLE001  多的这几行出错不能连累状态
             logger.debug(f"{TAG} 状态里多的几行出错：{e!r}"[:200])
         return "\n".join(lines)

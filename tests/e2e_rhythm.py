@@ -69,6 +69,15 @@ GUARD_NAMES = ("老王", "小李", "阿珍", "隔壁的机器人")
 BIN = Path(sys.executable).parent
 ASTRBOT = str(BIN / "astrbot") if (BIN / "astrbot").exists() else "astrbot"
 SLOW = float(os.environ.get("E2E_SLOW") or 1)  # 统一做法五.2：机器忙（CI、好几个一起跑）时等待乘它
+# 测试这边自己记的先后（发出去的话几点发的、每一轮从几点算起）用单调时钟走：WSL 的墙上时间每 30 多秒往回跳近 2 秒，
+# 用 time.time() 记的话，跳的那一下前后回话会被记得比「这一轮开始」还早（漏看成没回），或者上一轮的回话算进这一轮（11-30 连着撞上好几次，每次不是同一项）
+_WALL0, _MONO0 = time.time(), time.monotonic()
+
+
+def tnow():
+    return _WALL0 + (time.monotonic() - _MONO0)
+
+
 try:  # 只读版本号，不 import astrbot.core（统一做法五.1）
     from importlib.metadata import version as _pkg_version
 
@@ -263,7 +272,7 @@ class FakeQQ:
                         else str(msg)
                     )
                     gid = int(p.get("group_id") or 0)
-                    self.sent.append((gid, text, time.time(), self.mid))
+                    self.sent.append((gid, text, tnow(), self.mid))
                     self.store[self.mid] = {
                         "post_type": "message",
                         "message_type": "group",
@@ -345,8 +354,8 @@ class FakeQQ:
         return self.mid
 
     async def wait_sent(self, gid, since, timeout=15.0, has=""):
-        end = time.time() + timeout
-        while time.time() < end:
+        end = tnow() + timeout
+        while tnow() < end:
             got = [
                 s for s in self.sent if s[0] == gid and s[2] >= since and has in s[1]
             ]
@@ -355,7 +364,7 @@ class FakeQQ:
             self.new_sent.clear()
             try:
                 await asyncio.wait_for(
-                    self.new_sent.wait(), max(0.05, end - time.time())
+                    self.new_sent.wait(), max(0.05, end - tnow())
                 )
             except asyncio.TimeoutError:
                 pass
@@ -410,8 +419,9 @@ def kinds():
 
 def plugin_defaults():
     schema = json.loads((PLUGIN_SRC / "_conf_schema.json").read_text(encoding="utf-8"))
+    # （v0.7.0）最外层多了「还要调别的」（show_section，不是分组）：照它自己的默认值
     return {
-        g: {k: v.get("default") for k, v in (gv.get("items") or {}).items()}
+        g: ({k: v.get("default") for k, v in (gv.get("items") or {}).items()} if gv.get("type") == "object" else gv.get("default"))
         for g, gv in schema.items()
     }
 
@@ -553,7 +563,7 @@ def log_text():
 
 async def turn(qq, gid, uid, text="", expect=True, quiet=3.0, **kw):
     """说一句 → 等机器人回（expect=False 时等 quiet 秒确认没回）→ 返回 (回了没有, 这一轮的回话请求, 这一轮记下的 kind)"""
-    nc, nk, t0 = len(chat_calls), len(kinds()), time.time()
+    nc, nk, t0 = len(chat_calls), len(kinds()), tnow()
     await qq.say(gid, uid, text, **kw)
     got = await qq.wait_sent(gid, t0, timeout=15 * SLOW if expect else quiet)
     await asyncio.sleep(
@@ -1120,7 +1130,7 @@ async def main():
         print("\n[第二段：让模型判断的时候模型很慢（假模型 8 秒才答，超时设 3 秒）]")
         JUDGE["answer"], JUDGE["delay"] = "是", 8.0
         ok, _, _ = await turn(qq, G2, A, "我回来了", at_bot=True)
-        nj, t_ask = len(judge_calls), time.time()
+        nj, t_ask = len(judge_calls), tnow()
         await qq.say(G2, C, "这个怎么弄")  # 2.5 分 → 要问模型
         await asyncio.sleep(0.3)
         await qq.say(G4, B, "在吗", at_bot=True)
@@ -1229,14 +1239,14 @@ async def main():
             llm_total(),
         )
         await api_post(s, hdr, {"m": "rhythm", "op": "lurk", "gk": f"napcat:{G5}"})
-        t0 = time.time()
+        t0 = tnow()
         ok, _, _ = await turn(qq, G3, A, "开个话题：火锅蘸料放啥", at_bot=True)
         check(ok, "@ 它：回了（进在线，0.4 分钟）")
         got = await qq.wait_sent(G3, t0, timeout=20, has="试探：")
         lc = [x for x in line_calls if x["kind"] == "probe"]
         check(
             got and lc,
-            f"没人说话 {round(time.time() - t0)} 秒 → 冷场试探发出去了",
+            f"没人说话 {round(tnow() - t0)} 秒 → 冷场试探发出去了",
             qq.sent[-3:],
         )
         if lc:
@@ -1269,13 +1279,13 @@ async def main():
         ]
         i, got_exit = 0, []
         nsent_probe = len([x for x in qq.sent if x[0] == G3])
-        while time.time() - t0 < 60 and not got_exit:
+        while tnow() - t0 < 60 and not got_exit:
             await qq.say(G3, B if i % 2 else C, chatter[i % len(chatter)])
             i += 1
             got_exit = await qq.wait_sent(G3, t0, timeout=3.0, has="收尾：")
         check(
             got_exit,
-            f"在线到点、大家还在聊 → 收尾一句（{round(time.time() - t0)} 秒）",
+            f"在线到点、大家还在聊 → 收尾一句（{round(tnow() - t0)} 秒）",
             qq.sent[-3:],
         )
         g3 = [x for x in qq.sent if x[0] == G3]

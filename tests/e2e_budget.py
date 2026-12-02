@@ -827,7 +827,7 @@ async def main():
             check(
                 d == {"miss": 100, "hit": 900, "out": 30}
                 and after.get("calls", 0) - before.get("calls", 0) == 1
-                and cap.get("status") == "warn"
+                and cap.get("status") == "info"  # （v0.7.0 统一做法十.1）这一版 AstrBot 拿不到：提示
                 and "拿不到" in cap.get("title", "")
                 and "今天 0 轮" not in cap.get("title", ""),
                 "（4.30）一轮两次调用：记上了最后一次（没命中 100、命中 900、输出 30）；"
@@ -925,7 +925,11 @@ async def main():
         )
         ok, n, _ = await turn(G1, HUMAN, "短短的火力全开", at_bot=True)
         check(ok and n == 1, "开着：@ 照常回", (ok, n))
-        await asyncio.sleep(max(0.0, float(f.get("until") or 0) - time.time()) + 1.0)
+        # 按墙上时间等到点过 1 秒（以前是 asyncio.sleep 睡一段）：「until」是插件那边的墙上时间，
+        # WSL 的墙上时间每 30 多秒往回跳近 2 秒，睡够了墙上时间却还没到点（11-30 连着撞上好几次）；测试跟 AstrBot 用的是同一个钟
+        until = float(f.get("until") or 0)
+        while time.time() < until + 1.0:
+            await asyncio.sleep(0.2)
         ok, n, _ = await turn(G1, HUMAN, "到点了吗", at_bot=True, wait=False)
         st = await state(s)
         check(

@@ -787,13 +787,23 @@ async def test_cap(qq):
     """在后台跑（20 多秒），返回结果，最后再检查"""
     t0 = time.time()
     texts = [f"连发第{i}条" for i in range(1, 18)]
+    at = 0.0
     for i, s in enumerate(texts, 1):
+        await wall_until(t0 + at)
         await qq.say(HUMAN4, s)
-        await asyncio.sleep(
-            1.5 if i == 15 else 1.0
-        )  # 第 15 条以后停半拍：别正好压在 15 秒上限那一刻
-    await asyncio.sleep(4.0)
+        at += 1.5 if i == 15 else 1.0  # 第 15 条以后停半拍：别正好压在 15 秒上限那一刻
+    await wall_until(t0 + at + 4.0)
     return t0, texts
+
+
+async def wall_until(t):
+    """按墙上时间等到 t：插件的 15 秒上限按墙上时间算，WSL 的墙上时间每 30 多秒往回跳近 2 秒，
+    按 asyncio.sleep 排的话第 16、17 条在插件看来还没到上限，全并进第一轮（11-30 连着撞上好几次）"""
+    while True:
+        left = t - time.time()
+        if left <= 0:
+            return
+        await asyncio.sleep(min(left, 0.2))
 
 
 def check_cap(qq, t0, texts):
@@ -1306,7 +1316,7 @@ async def test_panel():
             async with s.get(full, headers=hdr) as r2:
                 html = await r2.text()
             check(
-                r2.status == 200 and "攒一攒" in html and "bridge-sdk.js" in html,
+                r2.status == 200 and "等他说完再回" in html and "bridge-sdk.js" in html,
                 "面板页 HTML 拿得到、AstrBot 插上了桥接脚本",
                 (r2.status, html[:200]),
             )

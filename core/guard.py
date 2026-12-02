@@ -87,18 +87,22 @@ def is_empty_error(text):
 # 兜底把报错拦下来以后群里只剩沉默：说清是哪种原因、去哪改，新手才知道该充值、换 Key 还是等服务商恢复。
 # 分类靠猜（各家服务商的报错五花八门）：一律拿完整原文分（不拿截到 80 字的），分不出来的归「其他」，面板上照样有打过码的原文。
 # 顺序有讲究：insufficient_quota 先于 429（OpenAI 余额不足返回的也是 429）；审核先于状态码（有的服务商审核拦下给 400 / 403）
+# 「去哪改」照 fishkit 1.3.0 的位置表写（统一做法十一.1：WebUI 上真有的叫法；core 不 import fishkit，这几句跟它的 text 一字不差）
+PROVIDERS_AT = "WebUI 左侧「模型提供商」"
+KEY_AT = "WebUI 左侧「模型提供商」→ 那一家 → 设置 →「API Key」"
+LOGS_AT = "WebUI 左侧「数据与日志」→「日志」"
 ERR_KINDS = {  # 类别 → (短名, 一句话原因, 去哪改)；日志、面板、/活人感 用同一份
-    "quota": ("余额不足", "服务商说余额 / 额度用完了", "去服务商那边充值；或者 AstrBot 配置 → 服务提供商 换一个"),
-    "auth": ("Key 无效", "服务商不认这个 API Key（填错、过期或被停用）", "AstrBot 配置 → 服务提供商：检查 API Key"),
+    "quota": ("余额不足", "服务商说余额 / 额度用完了", f"去服务商那边充值；或者换一个（{PROVIDERS_AT}）"),
+    "auth": ("Key 无效", "服务商不认这个 API Key（填错、过期或被停用）", f"检查 API Key：{KEY_AT}"),
     "rate": ("限流", "请求太快，被服务商限流了", "一般等一会儿就好；常这样就换个套餐，或者把档位调成「安静」"),
     "server": ("服务商故障", "服务商那边出错了（5xx / 网关错误页）", "一般过一会儿自己好；一直这样去服务商的状态页看看"),
     "network": ("连不上", "连不上服务商（超时 / 网络 / 代理）", "检查服务器的网络、代理和 API 地址"),
-    "model": ("模型找不到", "找不到这个模型（模型名填错 / 没配好 / 选的模型不在了）", "AstrBot 配置 → 服务提供商：检查模型名和启用状态"),
+    "model": ("模型找不到", "找不到这个模型（模型名填错 / 没配好 / 选的模型不在了）", f"检查模型名和启用状态：{PROVIDERS_AT} → 那一家"),
     "filter": ("被审核拦下", "服务商的内容审核拦下了这一轮", "换个说法；常这样就看看人设 / 上下文里有没有会被拦的内容"),
-    "safety": ("内容安全", "AstrBot 自己的内容安全审核拦下了这一句", "AstrBot 配置 → 平台与消息 → 内容安全"),
-    "empty": ("空回", "模型什么都没回", "兜底会补调一次；常这样就换个模型"),
-    "plugin": ("插件报错", "别的插件处理这条消息时出错了", "看 AstrBot 日志里是哪个插件出的错，去找那个插件"),
-    "other": ("其他", "认不出是什么原因", "看面板「兜底」里记下的原文（打过码）"),
+    "safety": ("内容安全", "AstrBot 自己的内容安全审核拦下了这一句", "配置文件 → 平台与消息 →「内容安全」"),
+    "empty": ("空回", "模型什么都没回", "发出去前检查会补调一次；常这样就换个对话模型，或者给「空回复救援：补调用哪个模型」选一个"),
+    "plugin": ("插件报错", "别的插件处理这条消息时出错了", f"看日志（{LOGS_AT}）里是哪个插件出的错，去找那个插件"),
+    "other": ("其他", "认不出是什么原因", "看面板「发出去前检查」→「最近记下的」里的原文（打过码）"),
 }
 ERR_ORDER = tuple(ERR_KINDS)
 ERR_NAMES = {k: v[0] for k, v in ERR_KINDS.items()}
@@ -1155,10 +1159,12 @@ NOTIFY_HEAD = 120  # 报错开头最多几个字（打过码的）
 NO_NOTIFY = ("safety",)
 FALLBACK_CATS = ("auth", "quota", "network")
 FALLBACK_TIP = (
-    "AstrBot 自己能配回退模型：WebUI → 配置 → AI → 模型 →「回退对话模型」"
+    "AstrBot 自己能配回退模型：WebUI 左侧「配置文件」→ AI → AstrBot 内置 AI → 模型 →「回退对话模型」"
     "（主模型请求失败时按顺序换下一个；这里只说位置，不替你改）"
 )
-ADMIN_WHERE = "AstrBot WebUI → 配置 → 访问控制 → 管理员 →「管理员 ID」"
+ADMIN_WHERE = "WebUI 左侧「配置文件」→ 访问控制 → 管理员 →「管理员 ID」"
+# 不想收私信：本插件配置里那一项（fishkit.plugin_where 的写法：「还要调别的」选「发出去前检查」那一组）
+NOTIFY_OFF_WHERE = "插件卡片上的齿轮 →「还要调别的」选「发出去前检查」→ 关掉「报错私信 AstrBot 管理员（默认关）」"
 
 
 def notify_why(cat, n_win, burst=NOTIFY_BURST):
@@ -1193,5 +1199,5 @@ def notify_text(cat, *, n_win, n_today, first="", last="", where="", head="", ga
     rows.append(f"去哪改：{fix}")
     if cat in FALLBACK_CATS:
         rows.append(FALLBACK_TIP)
-    rows.append(f"同一类 {gap_text(gap_min)}内不再提醒；不想收：活人感配置 → 兜底 → 关掉「报错私信 AstrBot 管理员」")
+    rows.append(f"同一类 {gap_text(gap_min)}内不再提醒；不想收：{NOTIFY_OFF_WHERE}")
     return "\n".join(rows)

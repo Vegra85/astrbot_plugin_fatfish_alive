@@ -121,8 +121,8 @@ check(
     "配置：免打扰时段（默认空 = 不免打扰）、时区（默认北京时间）、免打扰时被 @ 也不回（默认关）",
 )
 qh, qa = sch.get("quiet_hours", {}).get("hint", ""), sch.get("quiet_at_too", {}).get("hint", "")
-rd = (d / "README.md").read_text(encoding="utf-8")
-# （v0.6.0 统一做法六.5）README 换成鱼力max 模板以后「免打扰时段」是「它具体做什么」下面的三级标题：取到下一个二 / 三级标题为止
+# （v0.7.0 统一做法十.5）「它具体做什么」挪到 docs/详细说明.md：「免打扰时段」是那下面的三级标题，取到下一个二 / 三级标题为止
+rd = (d / "docs" / "详细说明.md").read_text(encoding="utf-8")
 _qs = re.split(r"\n#{2,3} (?:[^\w\s]+ )?免打扰时段", rd, maxsplit=1)
 rq = re.split(r"\n#{2,3} ", _qs[1], maxsplit=1)[0] if len(_qs) > 1 else ""
 check(
@@ -146,14 +146,15 @@ check("Q.stop_why(" in stop and "release_angel(" in stop and stop.find("release_
       "拦下之前先替天使之心把这一轮记成结束（硬规矩 5）")
 check("q = self._quiet_for(kind, conv, where)" in main_src.split("def ask(", 1)[-1][:400], "给别的插件的 ask()：先看免打扰")
 rm = (d / "modules" / "rhythm_mod.py").read_text(encoding="utf-8")
-grp = rm.split("async def _on_group(", 1)[-1].split("\n    async def ", 1)[0]
+grp = rm.split("async def _on_group_scoped(", 1)[-1].split("\n    async def ", 1)[0]  # （v0.7.0）_on_group 包了一层临时档位
 check(
     grp.find("event.is_at_or_wake_command") < grp.find("self._quiet_skip(") < grp.find("_old_decide(") and "self._quiet_skip(" in grp,
     "群聊节奏：@ 它的照常（AstrBot 本来就回）；没 @ 的先看免打扰，再判断接话 / 挑着接",
 )
-line = rm.split("async def _line(", 1)[-1].split("\n    async def ", 1)[0]
+line = rm.split("async def _line_scoped(", 1)[-1].split("\n    async def ", 1)[0]  # （v0.7.0）_line 包了一层临时档位
 check('q = self.host.quiet_now(now)' in line and line.find("quiet_now") < line.find("llm_generate"), "冷场试探 / 收尾话：免打扰时不说（连模型都不叫）")
 html = (d / "views" / "panel" / "index.html").read_text(encoding="utf-8")
-check('id="q-top"' in html and "现在在免打扰" in html and 'id="r-quiet"' in html, "面板：总览和群聊节奏页都写「现在在免打扰」")
+# （v0.7.0 统一做法十.2）面板换成共用外壳：状态块第二行写「现在在免打扰」，「各个群现在」折叠块上面写还有几分钟
+check(html.count("现在在免打扰") >= 2 and "q.on" in html and "left_min" in html, "面板：状态块和「各个群现在」都写「现在在免打扰」")
 check('"quiet": self.quiet_now()' in main_src and '"quiet": self.host.quiet_now(now)' in rm, "面板接口带着免打扰的状态")
 done()

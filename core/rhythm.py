@@ -1175,10 +1175,13 @@ def judge_yes(out):
 
 # ═════════════════════ 在线一阵 ═════════════════════
 class Rhythm:
-    def __init__(self, conf=None, rand=None, uniform=None):
+    def __init__(self, conf=None, rand=None, uniform=None, held=None):
         self.c = conf or Conf()
         self.rand = rand or random.random
         self.uniform = uniform or random.uniform
+        # （v0.7.0「这一阵」）held(群, 现在) → True：面板设了「先别主动说话」（到点自己恢复）。当成冷却：看冷却的地方（接话、插话、
+        # 叫名字、跟复读、回戳、答没人答的求助）都不主动说；被 @ / 引用 / 唤醒词照回（那几条在看冷却之前就放行了）。uncool 清不掉它
+        self.held = held
         self.g = {}
 
     def enabled(self):
@@ -1214,8 +1217,8 @@ class Rhythm:
         st["last_me"] = now
         st["probed"] = 0.0
         if st["mode"] != "active":
-            if now < st["cool_until"]:
-                return None  # 刚收尾：被 @ 回了一句 也不重新进在线
+            if self.cooling(g, now):
+                return None  # 刚收尾 /（v0.7.0）面板设了先别主动说话：被 @ 回了一句 也不重新进在线
             lo, hi = sorted((float(self.c("online_min")), float(self.c("online_max"))))
             st.update(
                 mode="active", since=now, until=now + self.uniform(lo, hi) * 60, free=0
@@ -1232,7 +1235,18 @@ class Rhythm:
         return self.enabled() and self.st(g)["mode"] == "active"
 
     def cooling(self, g, now=None):
-        return (now or time.time()) < self.st(g)["cool_until"]
+        """收尾冷却里（聊完先歇一会儿），或者（v0.7.0）面板设了这个群「先别主动说话」"""
+        now = now or time.time()
+        return now < self.st(g)["cool_until"] or self.is_held(g, now)
+
+    def is_held(self, g, now=None):
+        """（v0.7.0）面板设了这个群（或者所有群）「先别主动说话」、还没到点；held 出错当没设"""
+        if not callable(self.held):
+            return False
+        try:
+            return bool(self.held(g, now or time.time()))
+        except Exception:  # noqa: BLE001
+            return False
 
     def minutes_in(self, g, now=None):
         st = self.st(g)
@@ -1253,7 +1267,7 @@ class Rhythm:
         if now - max(st["last_me"], st["last_try"]) < float(self.c("min_gap_sec")):
             return f"离上次说话不到 {int(float(self.c('min_gap_sec')))} 秒"
         if st["free"] >= int(self.c("max_replies")):
-            return f"这次在线已经挑着接了 {st['free']} 次"
+            return f"这次在线已经插话 {st['free']} 次了"
         return ""
 
     def note_try(self, g, now=None):

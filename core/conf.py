@@ -4,9 +4,16 @@
 
 v0.5.0 档位：配置最上面的「档位」（alive.preset）选了安静 / 默认 / 话多，COVER 里那 12 项按档位走、用户填的不看；
 选「自定义」全按细项。档位只在这一层生效（Sub.get / in / [] 都先看档位）—— 各模块照旧 self.config.get(...)，
-一个 if 都不用加。为什么放这里：模块里到处 if 档位，漏一处就是「面板上写着安静、实际照旧插嘴」。"""
+一个 if 都不用加。为什么放这里：模块里到处 if 档位，漏一处就是「面板上写着安静、实际照旧插嘴」。
 
+v0.7.0「这一阵」的临时档位（面板给某个群 / 所有群设的「临时按安静 / 话多」，到点自己恢复）也只在这一层生效：
+处理某个群的那一段（群聊节奏的入口、省 token 掷骰子……）用 with temp_preset(档位) 包起来，这一段里 Sub 按临时档位给值；
+出了这一段照配置。用 ContextVar 记「现在在处理哪个群的临时档位」：异步的几段各管各的，不会串到别的群。
+配置是「自定义」也照样盖（面板设的就是要它这一阵按那一档走）；长期的还是去配置页改「档位」。"""
+
+import contextlib
 import math
+from contextvars import ContextVar
 
 # ───────── 档位（v0.5.0）─────────
 PRESETS = ("quiet", "default", "chatty", "custom")
@@ -55,6 +62,23 @@ COVER_WHY = {
 }
 COVER_GROUPS = frozenset(g for g, _ in COVER)
 _IDX = {"quiet": 0, "default": 1, "chatty": 2}
+# （v0.7.0 统一做法十.7）「接话判断用哪个模型」提到配置最上面（alive.judge_provider_id，默认露出）；老位置 rhythm.judge_provider_id 留着、
+# 不在配置页显示（老配置键只能藏不能删）。读的时候：上面那项选了就用它，留空才看老位置 —— 只在这一层换，各模块照旧 conf("judge_provider_id")
+MOVED_UP = {("rhythm", "judge_provider_id"): ("alive", "judge_provider_id")}
+
+
+def moved_value(root, group, key):
+    """挪到最上面的那几项：新位置填了 → 它的值（去掉空白）；没填 / 不是挪过的项 → None（照旧读老位置）"""
+    to = MOVED_UP.get((group, key))
+    if to is None:
+        return None
+    try:
+        d = root.get(to[0]) if root is not None else None
+    except Exception:  # noqa: BLE001  配置读不到：当没填
+        d = None
+    v = d.get(to[1]) if isinstance(d, dict) else None
+    v = str(v or "").strip()
+    return v or None
 
 
 def preset_of(root):
@@ -77,6 +101,27 @@ def preset_value(preset, group, key):
     return vals[_IDX[preset]]
 
 
+# ───────── 「这一阵」的临时档位（v0.7.0）─────────
+TEMP_PRESETS = ("quiet", "chatty")  # 面板只给这两档（「默认」「自定义」去配置页改）
+TEMP_PRESET = ContextVar("fatfish_alive_temp_preset", default=None)
+
+
+@contextlib.contextmanager
+def temp_preset(p):
+    """with temp_preset("quiet"): 这一段里 Sub 的档位按临时档位算；None / 认不出 = 照配置（也用来把外面的临时档位关掉）"""
+    tok = TEMP_PRESET.set(p if p in TEMP_PRESETS else None)
+    try:
+        yield
+    finally:
+        TEMP_PRESET.reset(tok)
+
+
+def effective_preset(root):
+    """现在生效的档位：这一段里有临时档位（temp_preset 包着）就用它，没有照配置（preset_of）"""
+    t = TEMP_PRESET.get()
+    return t if t in TEMP_PRESETS else preset_of(root)
+
+
 class Sub:
     """总配置里的一个分组，当成扁平的配置字典用（只读）。总配置是 AstrBotConfig（dict）或者普通 dict，缺了分组就当空的。
     v0.5.0：档位不是「自定义」时，COVER 里的项按档位给值（get / in / [] / items 都一样），用户填的不看"""
@@ -95,15 +140,21 @@ class Sub:
     def _preset(self):
         if self._name not in COVER_GROUPS:
             return None
-        p = preset_of(self._root)
+        p = effective_preset(self._root)  # （v0.7.0）这一段里有临时档位（面板「这一阵」设的）先看它
         return p if p in _IDX else None
 
     def _over(self):
-        """档位盖住的那几项：{键: 档位给的值}（自定义 → {}）"""
+        """档位盖住的那几项：{键: 档位给的值}（自定义 → {}）；（v0.7.0）挪到最上面、新位置填了的那几项：{键: 新位置的值}"""
+        out = {}
         p = self._preset()
-        if p is None:
-            return {}
-        return {k: vals[_IDX[p]] for (g, k), vals in COVER.items() if g == self._name}
+        if p is not None:
+            out = {k: vals[_IDX[p]] for (g, k), vals in COVER.items() if g == self._name}
+        for (g, k) in MOVED_UP:
+            if g == self._name:
+                v = moved_value(self._root, g, k)
+                if v is not None:
+                    out[k] = v
+        return out
 
     def get(self, key, default=None):
         p = self._preset()
@@ -111,6 +162,9 @@ class Sub:
             v = preset_value(p, self._name, key)
             if v is not None:
                 return v
+        v = moved_value(self._root, self._name, key)
+        if v is not None:
+            return v
         return self._d().get(key, default)
 
     def __contains__(self, key):

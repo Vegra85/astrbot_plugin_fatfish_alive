@@ -32,7 +32,9 @@ PRESETS = getattr(cf, "PRESETS", ())
 
 
 def defaults():
-    return {g: {k: v.get("default") for k, v in gv["items"].items()} for g, gv in SCHEMA.items()}
+    # （v0.7.0）最外层多了「还要调别的」（show_section，下拉框，不是分组）：照它自己的默认值
+    return {g: ({k: v.get("default") for k, v in gv["items"].items()} if gv.get("type") == "object" else gv.get("default"))
+            for g, gv in SCHEMA.items()}
 
 
 def cfg(preset=None, **groups):
@@ -98,16 +100,22 @@ nolabel = [
 ]
 check(not nolabel and COVER, "档位管的项：说明后面标「档位管」，提示里写清楚「档位不是自定义时这项不看」和每档是多少", nolabel)
 others = [
-    f"{g}.{k}" for g, gv in SCHEMA.items() for k, it in gv["items"].items()
+    f"{g}.{k}" for g, gv in SCHEMA.items() if gv.get("type") == "object" for k, it in gv["items"].items()
     if (g, k) not in COVER and "档位管" in it.get("description", "")
 ]
 check(not others, "不归档位管的项不标「档位管」", others)
 ph = pi.get("hint") or ""
+# （v0.7.0 统一做法十.4）档位的提示砍成一句（以前把 12 项的中文名全念了一遍，242 字）：写「档位管」「12 项」「自定义」，
+# 12 项的名字在各组里标着「（档位管）」，全表在 docs/详细说明.md「档位」那一节
 check(
-    all(cf.clean_desc(SCHEMA[g]["items"][k]["description"]) in ph for g, k in COVER) and "自定义" in ph,
-    "档位的提示里列了它管哪几项（用配置里的中文名）",
-    [k for g, k in COVER if cf.clean_desc(SCHEMA[g]["items"][k]["description"]) not in ph],
+    "档位管" in ph and "12 项" in ph and "自定义" in ph and len(ph) <= 120,
+    "档位的提示：一句话说清标着「档位管」的 12 项按档位走、想自己调选「自定义」（≤ 120 字）",
+    ph,
 )
+_doc = (d / "docs" / "详细说明.md").read_text(encoding="utf-8")
+check(all(cf.clean_desc(SCHEMA[g]["items"][k]["description"]) in _doc for g, k in COVER),
+      "docs/详细说明.md 里列了档位管哪几项（用配置里的中文名）",
+      [k for g, k in COVER if cf.clean_desc(SCHEMA[g]["items"][k]["description"]) not in _doc])
 # 每档的道理：话多的那一头 = 更爱说
 UP = {"yes_score", "no_score", "base_sec"}  # 这几项越大越安静
 wrong = []
@@ -258,15 +266,15 @@ rows = cf.covered_rows(cfg("quiet", rhythm={"reply_prob": 0.9}), SCHEMA) if hasa
 rp = [x for x in rows if x["ref"] == "rhythm.reply_prob"]
 check(
     len(rows) == len(COVER) and rp and rp[0]["value"] == 0.1 and rp[0]["mine"] == 0.9
-    and rp[0]["name"] == "在线一阵：没点名的消息挑着接的概率",
+    and rp[0]["name"] == "在线一阵：没点名的消息偶尔插一句的概率",
     "安静档：12 项都列出来（中文名、按档位走的值、你填的那个）",
     rp,
 )
 check(cf.covered_rows(cfg("custom"), SCHEMA) == [] if hasattr(cf, "covered_rows") else False, "自定义：一项都没被盖")
 html = (d / "views" / "panel" / "index.html").read_text(encoding="utf-8")
 check(
-    all(x in html for x in ('id="o-preset"', 'id="o-preset-rows"', "档位盖住的几项")),
-    "面板总览：有「档位」那一格和「档位盖住的几项」那张表",
+    all(x in html for x in ("renderPreset", "档位盖住的几项", "按档位走的值", "covered(st).length > 0")),
+    "面板：「档位盖住的几项」折叠块（档位不是「自定义」时才有；v0.7.0 起不再占一格卡片）",
 )
 check(
     "covered_rows(self.config, self._schema)" in main_src and '"preset": {' in main_src,
@@ -280,6 +288,11 @@ try:
 except ImportError as e:  # 旧代码没有
     doctor = SC = None
     check(False, "core/doctor.py（对照表）在", e)
+if SC is not None:  # （v0.7.0 统一做法十一.1）跟 main.py 导入时一样挂上 fishkit 的位置表（「去哪改」由它出）
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ 里的小工具
+    import where_hook  # noqa: E402
+
+    where_hook.hook(SC, d)
 if doctor is not None:
     F = doctor.FAQ
     check(10 <= len(F) <= 13, f"{len(F)} 条常见症状（10 条左右）")
@@ -292,12 +305,12 @@ if doctor is not None:
     gone = [r for r in ours if r.partition(".")[2] not in (SCHEMA.get(r.partition(".")[0]) or {}).get("items", {})]
     check(ours and not gone, f"对照表里提到的 {len(set(ours))} 个活人感配置项都真的存在", gone)
     ast = [r for r in doctor.refs() if r.startswith("astrbot:")]
-    gone2 = [r for r in ast if r.split(":", 1)[1] not in SC.RULES]
-    check(ast and not gone2, "提到的 AstrBot 设置都是自检里查的那几项（位置写得出来）", gone2)
+    gone2 = [r for r in ast if r.split(":", 1)[1] not in SC.RULES and r.split(":", 1)[1] not in doctor.EXTRA_REFS]
+    check(ast and not gone2, "提到的 AstrBot 设置都是自检里查的那几项、或者 fishkit 位置表里的地方（位置写得出来）", gone2)
     rr = doctor.rows(SCHEMA, SC.RULES)
     names = {x["ref"]: x["name"] for e in rr for x in e["fix"]}
     check(
-        names.get("rhythm.reply_prob") == "在线一阵：没点名的消息挑着接的概率"
+        names.get("rhythm.reply_prob") == "在线一阵：没点名的消息偶尔插一句的概率"
         and names.get("gather.base_sec") == "基础等几秒"
         and names.get("astrbot:active_reply") == "「主动回复」"
         and all("档位管" not in n for n in names.values()),
@@ -310,8 +323,8 @@ if doctor is not None:
     m = re.search(r"\n## (?:[^\w\s]+ )?(?:常见问题|哪里不对 → 改哪项).*?(?=\n## )", rd, re.S)
     sec = m.group(0) if m else ""
     check(bool(sec), "README 有「常见问题」一节（就是「哪里不对 → 改哪项」那张表）")
-    check(sec.startswith("\n## 常见问题") and 0 < rd.find("\n## 常见问题") < rd.find("\n## 它具体做什么"),
-          "「常见问题」在第一屏：标题、一句话、效果对比、3 步上手之后，「它具体做什么」之前")
+    check(sec.startswith("\n## 常见问题") and 0 < rd.find("\n## 3 步上手") < rd.find("\n## 常见问题") < rd.find("\n## 常用配置"),
+          "「常见问题」在第一屏：标题、一句话、效果对比、3 步上手之后，「常用配置」之前（v0.7.0 起「它具体做什么」挪到 docs/详细说明.md）")
     check(sec.count("\n| ") - 1 == len(F) and sec.split("\n| ", 2)[1].startswith("症状") and "\n| 装了没反应 |" in sec,
           f"README 那张表就是这 {len(F)} 行（第一行固定「装了没反应」）", sec[:200])
     check(all(e["symptom"] in sec for e in F), "README 里每条症状都在", [e["symptom"] for e in F if e["symptom"] not in sec])
@@ -343,9 +356,12 @@ if doctor is not None:
                 if r in cov and pf not in item:
                     no_pf_rd.append(r)
     check(not no_pf_rd, "README 那张表里也一样（同一份数据）", no_pf_rd)
+    # （v0.7.0 统一做法十.2）面板去掉「哪里不对」页签：体检里有问题的那一条下面直接带这张表对应的那一行（faq）
+    fm = doctor.faq_map()
     check(
-        'data-tab="f"' in html and "哪里不对" in html and 'id="f-list"' in html and '"faq": self._faq' in main_src,
-        "面板有「哪里不对」标签页（数据就是这张表）",
+        "哪里不对" not in html and "self._faq = doctor.faq_map()" in main_src
+        and set(fm) == {e["id"] for e in F} and all(v["q"] in sec and v["a"] for v in fm.values()),
+        "面板没有「哪里不对」页签了；体检带的常见问题（q 跟 README 症状一字不差、a 是一两句怎么办）就是这张表",
     )
 
 ok = sum(1 for c, _ in RES if c)

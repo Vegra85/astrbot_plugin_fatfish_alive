@@ -2,13 +2,13 @@
   "views": {
     "panel": {
       "title": "活人感面板",
-      "description": "体检、攒一攒、群聊节奏、省 token、花费、哪里不对"
+      "description": "现在的状态、最近没回的 @ / 私聊、体检明细"
     }
   },
   "pages": {
     "panel": {
       "title": "活人感面板",
-      "description": "体检、攒一攒、群聊节奏、省 token、花费、哪里不对"
+      "description": "现在的状态、最近没回的 @ / 私聊、体检明细"
     }
   }
 }

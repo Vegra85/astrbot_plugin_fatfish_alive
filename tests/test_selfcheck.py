@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """启动自检（v0.5.0）的单元测试（不用装 AstrBot 也能跑；装了的话顺便对一遍键名）：python tests/test_selfcheck.py [插件目录 默认上一层]
-  1 下面 BASE 这份（照 AstrBot 默认配置抄的、没写「只 @ 机器人是否触发等待」）：没有冲突，只有两条建议（@全体成员、群聊上下文没开）；
-    键名都是 AstrBot 4.29 默认配置里真有的；拿 AstrBot 真的默认配置查：（B7 alive-ux-01 要求的预期变化）多一条冲突
-    「只 @ 机器人是否触发等待」（AstrBot 默认开着，「默认 0 项冲突」不再是事实）
+  1 下面 BASE 这份（照 AstrBot 默认配置抄的、没写「只 @ 机器人是否触发等待」）：没有冲突、没有建议，只有两条提示（@全体成员、
+    群聊上下文没开：都是 AstrBot 的出厂设置，v0.7.0 统一做法十.1 起算提示）；键名都是 AstrBot 4.29 默认配置里真有的；
+    拿 AstrBot 真的默认配置查：多一条提示「只 @ 机器人是否触发等待」（AstrBot 默认开着；十.7：建议关掉自带的、交给活人感）
   2 认出几种冲突：主动回复、流式输出、隔离对话、空的唤醒词、额外唤醒前缀、（B7）只 @ 一下就按群等；建议：上下文太多 / 没开、@ 发送人、引用、分段回复
   3 活人感那块关着的不报（B7：群聊节奏 / 攒一攒都关着、或者都在让路，empty_wait 不报）；几份配置文件分开报；配置坏了不崩；只读（一个字不改）
   4 日志一条一行、说怎么改；/活人感 自检 的回话；main.py / 面板接上了
@@ -44,6 +44,10 @@ try:
 except ImportError as e:  # 旧代码（v0.4.3）：没有自检
     check(False, "core/selfcheck.py（启动自检）在", e)
     done()
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ 里的小工具
+import where_hook  # noqa: E402  （v0.7.0 统一做法十一.1）跟 main.py 导入时一样挂上 fishkit 的位置表（「去哪改」由它出）
+
+FK = where_hook.hook(SC, d)
 
 # AstrBot 4.29.4 DEFAULT_CONFIG 里自检会看的那几项（照 astrbot/core/config/default.py 抄的；装了 AstrBot 的话下面再拿真的对一遍）
 BASE = {
@@ -90,8 +94,8 @@ def lv(cfg, rid, **mods):
 print("[1 AstrBot 默认配置]")
 got = SC.check(conf(), MODS)
 check(
-    not [f for f in got if f["level"] == "冲突"] and sorted(f["id"] for f in got) == ["at_all", "icl_off"],
-    "AstrBot 默认配置：没有冲突，只有两条建议（@全体成员也会叫醒它、群聊上下文没开）",
+    all(f["level"] == "提示" for f in got) and sorted(f["id"] for f in got) == ["at_all", "icl_off"],
+    "AstrBot 默认配置：没有冲突、没有建议，只有两条提示（@全体成员也会叫醒它、群聊上下文没开：AstrBot 的出厂设置）",
     [(f["id"], f["level"]) for f in got],
 )
 
@@ -119,11 +123,10 @@ if DEFAULT_CONFIG is not None:
     missing = [k for k in SC.KEYS if SC._get(DEFAULT_CONFIG, k, "∅") == "∅"]
     check(not missing, f"自检读的 {len(SC.KEYS)} 个 AstrBot 键在它的默认配置里都真有（不是猜的）", missing)
     real = SC.check(DEFAULT_CONFIG, MODS)
-    # （B7 alive-ux-01 第 4 步要求的预期变化）AstrBot 的「只 @ 机器人是否触发等待」两版默认都开：真的默认配置多一条冲突，其余跟上面一样
+    # AstrBot 的「只 @ 机器人是否触发等待」两版默认都开：真的默认配置多一条（v0.7.0 十.1 / 十.7 起是提示：全新安装体检条是绿的）
     check(
-        sorted(f["id"] for f in real) == ["at_all", "empty_wait", "icl_off"]
-        and [f["id"] for f in real if f["level"] == "冲突"] == ["empty_wait"],
-        "拿 AstrBot 真的默认配置查：多一条冲突「只 @ 机器人是否触发等待」（AstrBot 默认开着），两条建议跟上面一样",
+        sorted(f["id"] for f in real) == ["at_all", "empty_wait", "icl_off"] and all(f["level"] == "提示" for f in real),
+        "拿 AstrBot 真的默认配置查：多一条提示「只 @ 机器人是否触发等待」（AstrBot 默认开着），三条都是提示、没有冲突和建议",
         [(f["id"], f["level"]) for f in real],
     )
     check(
@@ -137,9 +140,10 @@ if DEFAULT_CONFIG is not None:
 print("\n[2 认出几种冲突 / 建议]")
 f = [x for x in SC.check(conf(provider_ltm_settings__active_reply__enable=True), MODS) if x["id"] == "active_reply"]
 check(
-    f and f[0]["level"] == "冲突" and "回复概率 0.1" in f[0]["now"] and "所有群" in f[0]["now"]
-    and f[0]["where"].endswith("群聊上下文感知 →「主动回复」") and f[0]["fix"].startswith("关掉"),
-    "AstrBot 自带的「主动回复」开着 → 冲突（跟群聊节奏抢着回），写明回复概率、在哪关",
+    f and f[0]["level"] == "建议" and "回复概率 0.1" in f[0]["now"] and "所有群" in f[0]["now"]
+    and f[0]["where"] == "配置文件 → 扩展功能 → 群聊上下文感知 →「主动回复」" and f[0]["fix"].startswith("关掉")
+    and f[0]["ref"] == "astrbot:provider_ltm_settings.active_reply.enable",
+    "AstrBot 自带的「主动回复」开着 → 建议（v0.7.0 十.1：会重复、是自己打开的；跟群聊节奏抢着回），写明回复概率、在哪关",
     f,
 )
 check(
@@ -155,8 +159,8 @@ check(lv(conf(provider_settings__streaming_response=True), "streaming") == "冲�
 check("streaming" not in ids(conf(provider_settings__streaming_response=True,
                                     provider_settings__unsupported_streaming_strategy="turn_off")),
       "流式开着、但「不支持流式回复的平台」选了关闭流式：QQ 上不流式，不报")
-check(lv(conf(platform_settings__unique_session=True), "unique_session") == "冲突",
-      "「隔离对话」开着 → 冲突（活人感按一个群一个会话算）")
+check(lv(conf(platform_settings__unique_session=True), "unique_session") == "建议",
+      "「隔离对话」开着 → 建议（活人感按一个群一个会话算：能用，但引用、刹车、群聊上下文都打折）")
 w = [x for x in SC.check(conf(wake_prefix=["/", ""]), MODS) if x["id"] == "wake_empty"]
 check(w and w[0]["level"] == "冲突" and "「」" in w[0]["now"], "「唤醒词」里有一项空的 → 冲突（群里每句都会叫模型）", w)
 pw = [x for x in SC.check(conf(provider_settings__wake_prefix="chat"), MODS) if x["id"] == "provider_wake"]
@@ -169,11 +173,15 @@ check("provider_wake" in ids(conf(provider_settings__wake_prefix="/chat")),
 EW = dict(platform_settings__empty_mention_waiting=True, platform_settings__empty_mention_waiting_need_reply=True)
 ew = [x for x in SC.check(conf(**EW), MODS) if x["id"] == "empty_wait"]
 check(
-    ew and ew[0]["level"] == "冲突" and ew[0]["now"].startswith("开（AstrBot 默认就开）")
-    and "按群等、不是按人" in ew[0]["why"] and "想聊什么" in ew[0]["why"]
-    and ew[0]["where"] == "AstrBot 配置 → 平台与消息 → 基本 →「只 @ 机器人是否触发等待」"
-    and ew[0]["fix"].startswith("关掉。关掉后光 @ 不带字它不回，@ 它时带上话") and "群聊节奏照样当成在找它" in ew[0]["fix"],
-    "（B7）「只 @ 机器人是否触发等待」开着 → 冲突：按群等 60 秒、别人的下一句也当成 @ 它；位置在「平台与消息 → 基本」；改法如实写关掉后光 @ 不回",
+    ew and ew[0]["level"] == "提示" and ew[0]["now"].startswith("开（AstrBot 默认就开）")
+    and "按群等、不是按人" in ew[0]["why"] and "想聊什么" in ew[0]["why"] and "只认刚才 @ 它的那个人" in ew[0]["why"]
+    and ew[0]["where"] == ("4.29：配置文件 → 平台与消息 → 基本 →「只 @ 机器人是否触发等待」；"
+                           "4.30：配置文件 → 平台与消息 → 基本 → 更多配置 →「只 @ 机器人是否触发等待」")
+    and SC.check(conf(platform_settings__empty_mention_waiting=True), dict(MODS, astrbot="4.30.0"))[0]["where"]
+    == "配置文件 → 平台与消息 → 基本 → 更多配置 →「只 @ 机器人是否触发等待」"
+    and ew[0]["fix"].startswith("建议关掉 AstrBot 的这一项，交给活人感") and "不关也能用" in ew[0]["fix"],
+    "「只 @ 机器人是否触发等待」开着 → 提示（v0.7.0 十.7：AstrBot 的出厂设置；保留活人感自己的、建议关掉自带的）："
+    "按群等 60 秒、别人的下一句也当成 @ 它；位置在「平台与消息 → 基本」（fishkit 的位置表：不知道哪版两版都写，4.30 收在「更多配置」里）",
     ew,
 )
 ew2 = [x for x in SC.check(conf(platform_settings__empty_mention_waiting=True, platform_settings__empty_mention_waiting_need_reply=False),
@@ -188,9 +196,10 @@ check(set(SC.RULES["empty_wait"]["keys"]) == {"platform_settings.empty_mention_w
       "empty_wait 读的两个键进了 KEYS（下面拿装好的 AstrBot 默认配置对键名）")
 from core import doctor as DR  # noqa: E402
 
-check(all(any(r == "astrbot:empty_wait" for r, _ in e["fix"]) for e in DR.FAQ if e["id"] in ("noisy", "double"))
-      and DR.name_of("astrbot:empty_wait", None, SC.RULES)[0] == "「只 @ 机器人是否触发等待」",
-      "（B7）「哪里不对」的「群里太吵」「回了两遍」两行都指到这一项（名字照 AstrBot WebUI）")
+check(any(r == "astrbot:empty_wait" for r, _ in next(e for e in DR.FAQ if e["id"] == "double")["fix"])
+      and DR.name_of("astrbot:empty_wait", None, SC.RULES)[0] == "「只 @ 机器人是否触发等待」"
+      and SC.faq_id({"id": "astrbot.empty_wait"}) == "double",
+      "常见问题「回了两遍」那一行指到这一项（名字照 AstrBot WebUI）；体检里这一项对上的也是那一行")
 check("at_all" not in ids(conf(platform_settings__ignore_at_all=True)), "打开了「忽略 @ 全体成员」：那条建议就没了")
 check(lv(conf(provider_ltm_settings__group_icl_enable=True), "icl_many") == "建议"
       and "icl_off" not in ids(conf(provider_ltm_settings__group_icl_enable=True)),
@@ -217,7 +226,8 @@ many = conf(provider_ltm_settings__active_reply__enable=True, platform_settings_
             provider_settings__streaming_response=True)
 got = SC.check(many, MODS)
 lvls = [x["level"] for x in got]
-check(lvls == sorted(lvls, key=SC.LEVELS.index) and lvls.count("冲突") == 3, "冲突排在建议前面", [(x["id"], x["level"]) for x in got])
+check(lvls == sorted(lvls, key=SC.LEVELS.index) and lvls.count("冲突") == 1 and lvls.count("建议") == 2 and SC.LEVELS == ("冲突", "建议", "提示"),
+      "冲突 → 建议 → 提示 排（流式输出是冲突；主动回复、隔离对话是建议）", [(x["id"], x["level"]) for x in got])
 
 # ═══════════════ 3 关着的不报 / 几份配置 / 坏配置 / 只读 ═══════════════
 print("\n[3 活人感那块关着的不报；几份配置文件；坏配置；只读]")
@@ -230,8 +240,8 @@ check("empty_wait" not in ids(conf(**EW), rhythm=False, gather=False)
       and "empty_wait" in ids(conf(**EW), rhythm_live=False, gather_live=True),
       "（B7）只 @ 一下按群等：群聊节奏、攒一攒都关着 / 都在给同类插件让路 → 不报；有一个真在干活就报")
 ewf = [x for x in SC.check(conf(**EW), dict(MODS, rhythm_live=False, gather_live=True)) if x["id"] == "empty_wait"]
-check(ewf and "群聊节奏照样当成在找它" not in ewf[0]["fix"] and ewf[0]["fix"].startswith("关掉。关掉后光 @ 不带字它不回"),
-      "群聊节奏没在干活（只剩攒一攒）：改法里不说「群聊节奏照样接下一句」", ewf)
+check(ewf and "交给活人感" not in ewf[0]["fix"] and "关掉后光 @ 不带字它不回" in ewf[0]["fix"],
+      "群聊节奏没在干活（只剩等他说完再回）：改法里不说「交给活人感」，如实写关掉后光 @ 不回", ewf)
 check("streaming" not in ids(conf(provider_settings__streaming_response=True), rhythm=False, guard=False, send=False)
       and "unique_session" not in ids(conf(platform_settings__unique_session=True), rhythm=False, send=False),
       "流式输出 / 隔离对话：跟它打架的那几块都关着就不报")
@@ -239,12 +249,13 @@ res = SC.check_all([("默认", conf()), ("测试群专用", conf(provider_ltm_se
 ar = [x for x in res["findings"] if x["id"] == "active_reply"]
 check(
     res["profiles"] == ["默认", "测试群专用"] and ar and ar[0]["profile"] == "测试群专用"
-    and res["conflicts"] == 1 and "2 份配置文件" in SC.summary(res) and "配置文件「测试群专用」" in SC.line(ar[0]),
+    and res["conflicts"] == 0 and res["suggests"] == 1 and "2 份配置文件" in SC.summary(res) and "配置文件「测试群专用」" in SC.line(ar[0]),
     "AstrBot 有几份配置文件：每份都查，写明是哪一份",
     (res["profiles"], [(x["id"], x["profile"]) for x in res["findings"]]),
 )
 one = SC.check_all([("默认", conf())], MODS)
-check(all(x["profile"] == "" for x in one["findings"]) and "配置文件" not in SC.line(one["findings"][0]), "只有一份：不啰嗦是哪份")
+check(all(x["profile"] == "" for x in one["findings"]) and "配置文件「" not in SC.line(one["findings"][0]),
+      "只有一份：不啰嗦是哪份（「配置文件 → …」是 WebUI 左侧菜单的名字，不算）")
 for bad in (None, {}, {"platform_settings": None, "wake_prefix": None}, {"provider_ltm_settings": {"active_reply": "坏的"}},
             {"provider_ltm_settings": {"group_icl_enable": "true", "group_message_max_cnt": "很多"}}, "不是字典"):
     try:
@@ -264,14 +275,15 @@ print("\n[4 写进日志的样子；/活人感 自检；main.py 和面板接上�
 res = SC.check_all([("默认", conf(provider_ltm_settings__active_reply__enable=True))], MODS)
 ln = SC.line(res["findings"][0])
 check(
-    "\n" not in ln and ln.startswith("冲突：") and "现在：" in ln and "改：AstrBot 配置 → 扩展功能 → 群聊上下文感知 →「主动回复」" in ln,
+    "\n" not in ln and ln.startswith("建议：") and "现在：" in ln and "改：配置文件 → 扩展功能 → 群聊上下文感知 →「主动回复」" in ln,
     "日志一条一行：冲突 / 建议 + 什么设置（现在怎样）+ 为什么 + 改：在哪、怎么改",
     ln,
 )
-check("1 项冲突" in SC.summary(res) and "只读" in SC.summary(res), "开头一行总的：查了几项、几项冲突几项建议、只读", SC.summary(res))
+check("0 项冲突、1 项建议" in SC.summary(res) and "另有 2 项提示" in SC.summary(res) and "只读" in SC.summary(res),
+      "开头一行总的：查了几项、几项冲突几项建议（提示只数个数）、只读", SC.summary(res))
 check(SC.summary({"rules": 12, "conflicts": 0, "suggests": 0, "profiles": ["默认"]}).endswith("没有跟活人感打架的"), "都没问题：一句话说没有")
 rp = SC.report(res)
-check(rp.startswith("鱼力max · 活人感 自检") and "【冲突】" in rp and "改：" in rp and "为什么：" in rp, "/活人感 自检 回的那段话：每项写现在、为什么、怎么改", rp[:300])
+check(rp.startswith("鱼力max · 活人感 自检") and "【建议】" in rp and "改：" in rp and "为什么：" in rp, "/活人感 自检 回的那段话：每项写现在、为什么、怎么改", rp[:300])
 main_src = (d / "main.py").read_text(encoding="utf-8")
 ini = main_src.split("async def initialize(self):", 1)[-1].split("\n    def ", 1)[0]
 check("self.run_selfcheck(log=True)" in ini, "插件加载时（initialize，热重载也走这里）查一遍、写进日志")
@@ -284,6 +296,7 @@ check("save_config" not in main_src.split("def run_selfcheck", 1)[-1].split("\n 
       and "save_config" not in (d / "core" / "selfcheck.py").read_text(encoding="utf-8"),
       "自检那条路上没有存 AstrBot 配置的代码（不替用户改）")
 html = (d / "views" / "panel" / "index.html").read_text(encoding="utf-8")
-check('data-tab="c"' in html and 'id="c-run"' in html and 'id="c-list"' in html and 'op: "selfcheck"' in html,
-      "面板有「自检」标签页和「重新检查」按钮")
+# （v0.7.0 统一做法十.2）面板没有「体检 / 自检」页签了：外壳的「体检明细」就地展开，「重新检查」= doctor?refresh=1
+check('data-tab="c"' not in html and "FishPanel.mount(" in html and "def web_doctor" in main_src and 'request.query.get("refresh")' in main_src,
+      "面板：没有「自检」页签；体检明细在共用外壳的状态块里，「重新检查」走 doctor?refresh=1")
 done()

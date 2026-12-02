@@ -395,7 +395,7 @@ async def flow():
     await p.initialize()
     check(not p.raw_ids() and p.raw_ids.expired() and p.privacy_state()["debug_raw_ids"] is False,
           "开过 30 分钟再重载：还是当关着（日志照样打码）", p.privacy_state())
-    check(since(n0, "排障显示原号开过", "先关"), "开机说一句：已经自动当关了，要再用先关再开", since(n0, "[隐私]"))
+    check(since(n0, "「排障：日志里临时带上原号」开过", "先关"), "开机说一句：已经自动当关了，要再用先关再开", since(n0, "[隐私]"))
     p.config["alive"]["debug_raw_ids"] = False
     check(not p.raw_ids() and "debug_raw_since" not in p.store.data["meta"], "配置关掉：记的开始时间清掉")
     p.config["alive"]["debug_raw_ids"] = True
@@ -428,8 +428,8 @@ async def flow():
     check(p.welcome_lines()[0] == main.NOWEB_GUIDE and "面板打不开" in main.NOWEB_GUIDE, "第一次加载的引导：不说「面板在哪」，改说发指令看",
           p.welcome_lines()[0])
     item = [x for x in p.run_checkup()["items"] if x["id"] == "core.panel"]
-    check(item and item[0]["status"] == "warn" and "面板打不开" in item[0]["title"] and "/活人感 排障" in item[0]["fix"],
-          "体检多一条警告：面板打不开、不升级的话发什么指令", item)
+    check(item and item[0]["status"] == "info" and "面板打不开" in item[0]["title"] and "/活人感 排障" in item[0]["fix"],
+          "体检多一条提示（AstrBot 太老缺接口，十.1）：面板打不开、不升级的话发什么指令", item)
     got = await cmd(p, Ev(G1, U2, "小橙", "/活人感 排障", role="owner"), "排障")
     check(got == [main.NOWEB_TROUBLE], "没有面板：群主发排障 → 请 AstrBot 管理员私聊拿", got)
     got = await cmd(p, Ev(G2, ADMIN, "管理员", "/活人感 排障", admin=True), "排障")
@@ -443,8 +443,8 @@ async def flow():
           "没有面板：群里的体检不写「去面板看」，改成 AstrBot 管理员私聊看全部", txt[:1])
     await p.terminate()
     F = {"web": {"ok": False, "why": "这个 AstrBot 版本没有插件面板接口（astrbot.api.web）"}}
-    check(SC._ck_panel(F)["status"] == "warn" and SC._ck_panel({}) is None and SC._ck_panel({"web": {"ok": True}}) is None,
-          "体检那一条（纯函数）：没有面板 → 警告；有 / 没给 → 不出这一行")
+    check(SC._ck_panel(F)["status"] == "info" and SC._ck_panel({}) is None and SC._ck_panel({"web": {"ok": True}}) is None,
+          "体检那一条（纯函数）：没有面板 → 提示；有 / 没给 → 不出这一行")
 
     # ═══════════════ S9 / S17 on_agent_done ═══════════════
     print("\n[S9 4.30 唤醒那一轮回完撤掉自己记的「正在回话」；S17 回完 / 工具发过话就停「正在输入」]")

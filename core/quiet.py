@@ -126,6 +126,29 @@ def state(now=None, spans=(), tz=None):
     return {"on": False, "span": "", "left_min": 0}
 
 
+TEMP_SPAN = "临时到 {}"  # （v0.7.0「这一阵」）面板设的临时免打扰：span 写「临时到 09:00」
+
+
+def merge_temp(st, until, now=None, until_hm=""):
+    """（v0.7.0「这一阵」）面板设的临时免打扰（所有群，到点自己恢复）并进 state() 的结果：就当现在在免打扰时段里 ——
+    on=True、span「临时到 09:00」、left_min 按到点算、temp=True；「免打扰时被 @ 也不回」照配置（at_too 不动）。
+    配置的时段本来就开着、而且比临时的晚结束 → 照配置的（谁更严听谁的：多拦的那个）。until 不比 now 晚 → 原样返回"""
+    st = dict(st or {})
+    t = time.time() if now is None else float(now)
+    try:
+        u = float(until or 0)
+    except (TypeError, ValueError):
+        return st
+    if u <= t:
+        return st
+    left = max(1, int(round((u - t) / 60.0)))
+    if st.get("on") and int(st.get("left_min") or 0) >= left:
+        st["temp_until"] = u  # 配置的时段更晚结束：照它，只记一笔临时的也在
+        return st
+    st.update(on=True, span=TEMP_SPAN.format(until_hm or hm(minute_of(u))), left_min=left, temp=True, temp_until=u)
+    return st
+
+
 def stop_why(st, private=False, kind=None, woken=False):
     """要叫模型之前：免打扰时段里这一轮拦不拦 → 原因 / ""（不拦）。
     私聊不管；有人找它（@ / 引用 / 唤醒词，没写 fatfish_kind 又被唤醒的）照回，「免打扰时被 @ 也不回」开着才拦；

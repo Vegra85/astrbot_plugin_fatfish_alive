@@ -79,6 +79,7 @@ B8（自己开口要克制：alive-C8 / alive-rhythm-05 / -06 / -07 / -08、aliv
 """
 
 import asyncio
+import contextlib
 import json
 import random
 import time
@@ -228,7 +229,8 @@ class RhythmMod:
         self.glines = self._load_glines(st.get("glines"))  # （复查 N6）被挤出全局表的、主动说出去的：按群存（重样 / 观望插话次数也看它）
         self.b8_shadow_until = self._b8_shadow_init()  # （复查 S7）升级上来的：跟复读 / 观望插话（跟着档位开的）先只记不做到这个时间
         self.fu = Followup(self.conf, keyer=self._ukey)  # （B7）轮数落盘时人用 masker 的 ref（不存 QQ 号）
-        self.rh = Rhythm(self.conf)
+        # （v0.7.0「这一阵」）面板设了这个群（或所有群）「先别主动说话」：群聊节奏当成冷却（看冷却的地方都不主动说，@ 照回）
+        self.rh = Rhythm(self.conf, held=self._held)
         self.burst = Burst(self.conf)  # （B8 alive-rhythm-05）群里 5 分钟总闸
         self.rep = Repeat()  # （B8 alive-rhythm-07）跟复读：每群最近 2 分钟的短句（只在内存里）
         self.lurk_q = {}  # （B8 alive-rhythm-06）群 -> 观望时挂着的公开求助 {"t", "due", "uid", "name", "text"}（只在内存里）
@@ -320,6 +322,38 @@ class RhythmMod:
 
     def _save(self, force=False):
         self.host.save(force)
+
+    # ───────── （v0.7.0「这一阵」）先别主动说话、临时档位 ─────────
+    def _held(self, gk, now=None):
+        """core/rhythm.Rhythm.held：面板设了这个群（或所有群）「先别主动说话」、还没到点"""
+        fn = getattr(self.host, "hush_on", None)
+        return bool(fn(gk, now)) if callable(fn) else False
+
+    def _scope(self, x):
+        """with self._scope(event 或 群 key)：这一段里档位按这个群的临时档位算（host.preset_scope；没有 = 照配置）"""
+        fn = getattr(self.host, "preset_scope", None)
+        try:
+            return fn(x) if callable(fn) else contextlib.nullcontext()
+        except Exception:  # noqa: BLE001
+            return contextlib.nullcontext()
+
+    def _temp_of(self, gk):
+        """这个群现在的临时档位（面板「这一阵」设的）→ quiet / chatty / None"""
+        fn = getattr(self.host, "temp_preset_of", None)
+        try:
+            return fn(gk) if callable(fn) else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _cool_why(self, gk, now=None):
+        """看冷却的地方写进日志的原因：面板设的「先别主动说话」写清到几点；收尾冷却照旧"""
+        if self.rh.is_held(gk, now):
+            fn = getattr(self.host, "hush_why", None)
+            try:
+                return (fn(gk, now) if callable(fn) else "") or "面板设了先别主动说话"
+            except Exception:  # noqa: BLE001
+                return "面板设了先别主动说话"
+        return "刚收尾（聊完先歇一会儿）"
 
     def _ensure_loops(self):
         self.host.ensure_loops()
@@ -611,6 +645,10 @@ class RhythmMod:
             )
 
     async def _on_group(self, event):
+        with self._scope(event):  # （v0.7.0）这个群的临时档位：打分的线、插话的概率、轮数…都按那一档
+            await self._on_group_scoped(event)
+
+    async def _on_group_scoped(self, event):
         if not self.conf("enable") or not self.host.active("rhythm"):
             return
         self._ensure_loops()
@@ -968,7 +1006,7 @@ class RhythmMod:
         if self.rh.want_reply(gk, False, now, m["only_pic"], factor=f):
             p = float(self.conf("reply_prob")) * (float(self.conf("pic_factor")) if m["only_pic"] else 1.0) * f
             more = f"；这 5 分钟已经说了 {self.burst.count(gk, now)} 句，概率打了折" if f < 1 else ""
-            self._decide(gk, uid, name, text, 0.0, f"在线聊着、没点名：挑着接掷中了（概率 {p:g}{more}）", "chat_yes", True, kind="chat")
+            self._decide(gk, uid, name, text, 0.0, f"在线聊着、没点名：插话掷中了（概率 {p:g}{more}）", "chat_yes", True, kind="chat")
             self._trigger(event, gk, uid, name, text, "chat", "")
 
     def _trigger(self, event, gk, uid, name, text, kind, why):
@@ -1097,7 +1135,7 @@ class RhythmMod:
             if f <= 0:
                 return self._burst_block(gk, now) or "这 5 分钟说够了"
             if f < 1 and self.rand() >= f:
-                return f"这 5 分钟已经说了 {self.burst.count(gk, now)} 句，挑着接打了折（×{f:.2g}）没掷中"
+                return f"这 5 分钟已经说了 {self.burst.count(gk, now)} 句，插话打了折（×{f:.2g}）没掷中"
         elif not self._direct_call(text, names):
             b = self._burst_block(gk, now)
             if b:
@@ -1306,8 +1344,10 @@ class RhythmMod:
         daily = int(self.conf("judge_daily_max"))
         if daily <= 0:
             return False, "今天让模型判断的次数到上限了"
-        if not await self._llm_allowed(umo):
-            return False, "这个会话没开 AI（问了也不会回，不花这个钱）"
+        ok_llm, why_llm = await self._llm_allowed_why(umo)
+        if not ok_llm:
+            # （12-02 真群测试）写真实原因：以前一律写「没开 AI」，群不在 AstrBot 白名单里时也这么写，照着查不到
+            return False, f"{why_llm or '这个会话没开 AI'}（问了也不会回，不花这个钱）"
         sp = self.host.spend
         bot = names[0] if names else "机器人"
         body = judge_body(hist, name, text, now, bot)
@@ -1765,6 +1805,11 @@ class RhythmMod:
         if event.get_extra("rhythm_sent"):
             return  # 同一轮发了好几段（比如中间有工具调用的提示、工具先发过一句）：只算一次
         event.set_extra("rhythm_sent", True)
+        with self._scope(gk):  # （v0.7.0）这个群的临时档位：在线多久按那一档
+            self._spoke_turn(event, gk, now, model)
+
+    def _spoke_turn(self, event, gk, now, model):
+        """_spoke 的后半截（这一轮第一次说）：今天的数、5 分钟总闸、进 / 续在线"""
         kind = self._kind(event)
         # 今天的数：接话 / 挑着接照旧；（B7）句中叫名字接的记 named、只 @ 一下以后接的记 ping
         key = ("named" if event.get_extra("rhythm_named") else kind) if kind else (
@@ -1800,7 +1845,8 @@ class RhythmMod:
                 for gk in list(self.rh.active_groups()):
                     if self._busy(gk, now) or gk in self.lining:
                         continue  # 正在回话 / 正在想主动说的那句 等会儿再看
-                    act = self.rh.tick(gk, now)
+                    with self._scope(gk):  # （v0.7.0）冷场试探的概率、收尾按这个群的临时档位
+                        act = self.rh.tick(gk, now)
                     if act:
                         self._save()  # （B7）回观望 / 进收尾冷却：存档里也记上（重启 / 改配置不丢）
                     if act in ("probe", "exit"):
@@ -1811,6 +1857,16 @@ class RhythmMod:
                 raise
             except Exception as e:
                 logger.warning(f"{TAG} 后台出错：{e!r}"[:200])
+
+    async def _llm_allowed_why(self, umo):
+        """同 _llm_allowed，另外带上为什么不能（「这个会话不在 AstrBot 的白名单里」「这个会话关了 AI」……）；读不到的当能"""
+        try:
+            ok, why, _how = await fk.session_allows(
+                self.context, umo, self.host.pkg_name, need_llm=True, sp=self.host.sp
+            )
+            return bool(ok), str(why or "")
+        except Exception:  # noqa: BLE001
+            return True, ""
 
     async def _llm_allowed(self, umo):
         """这个会话能不能叫模型（判断 / 冷场 / 收尾之前问）：fk.session_allows(need_llm=True)，两版都认 ——
@@ -1839,6 +1895,10 @@ class RhythmMod:
         观望插话另外看：还在观望（没进在线、不在收尾冷却）、这个群今天说过几次 / 离上次多久。
         生成完复核（B8 alive-C8）：生成的时候群里有人说话了 / 跟这个群 7 天内主动说过的重样了 / 她正在回别人 → 不发、不重试（面板记一笔）。
         给模型的只写事实（E1）：几点、在线聊了几分钟、多久没人说话 / 谁问了什么、最近的群聊、你前几次在这个群这么说的"""
+        with self._scope(gk):  # （v0.7.0）这个群的临时档位：每小时说几句按那一档
+            await self._line_scoped(gk, act, ask)
+
+    async def _line_scoped(self, gk, act, ask=None):
         tag = LINE_TAG.get(act, act)
         gid = gk.split(":", 1)[-1]
         wg = self._lg(gk)  # 日志里的群：「群#k3fa」
@@ -1848,6 +1908,10 @@ class RhythmMod:
             if not umo:
                 return
             now = time.time()
+            if self.rh.is_held(gk, now):  # （v0.7.0）面板设了先别主动说话：冷场 / 收尾 / 答求助都不说
+                why = self._cool_why(gk, now)
+                logger.info(f"{TAG} {wg} {tag}：{why}，这句不说")
+                return
             q = self.host.quiet_now(now)
             if q["on"]:  # （v0.5.0）免打扰时段：冷场不试探、到点不说收尾话（悄悄回观望）
                 self.daily.add("quiet")
@@ -2095,9 +2159,14 @@ class RhythmMod:
         if v in ("on", "off"):
             return v == "on"
         try:
-            return self.host.preset_key() == "chatty"
+            return self._preset_now() == "chatty"
         except Exception:  # noqa: BLE001
             return False
+
+    def _preset_now(self):
+        """（v0.7.0）现在生效的档位：这个群有临时档位（面板「这一阵」设的）就按它，没有照配置"""
+        fn = getattr(self.host, "preset_here", None)
+        return fn() if callable(fn) else self.host.preset_key()
 
     def _poke_on(self):
         """（复查 S7）回戳开不开：rhythm.poke_back 选了开 / 关就照它；跟着档位（auto）时「话多」「自定义」开、「安静」「默认」不开
@@ -2106,7 +2175,7 @@ class RhythmMod:
         if v in ("on", "off"):
             return v == "on"
         try:
-            return self.host.preset_key() in ("chatty", "custom")
+            return self._preset_now() in ("chatty", "custom")
         except Exception:  # noqa: BLE001
             return False
 
@@ -2137,8 +2206,9 @@ class RhythmMod:
                 chatty = False
             if until and chatty:  # 只对现在就在「话多」档的人说（别的档这两项本来就不开）
                 logger.info(
-                    f"{TAG} [群聊节奏] 升级：「话多」档新加的跟复读、观望插话先只记不做 {B8_SHADOW_DAYS} 天（面板「最近主动说的」能看到本来会说什么）；"
-                    "想现在就开：配置 → 群聊节奏 → 这两项选「开」"
+                    f"{TAG} [群聊节奏] 升级：「话多」档新加的跟复读、答没人答的求助先只记不做 {B8_SHADOW_DAYS} 天（面板「最近主动说的」能看到本来会说什么）；"
+                    "想现在就开：插件卡片上的齿轮 →「还要调别的」选「接话和插话」→「跟复读：几个人刷同一句，它也跟一句」"
+                    "「答没人答的求助：有人公开求助、没人答就答一句」这两项选「开」（先打开这一组的「显示高级项」）"
                 )
             return float(until)
         except Exception as e:  # noqa: BLE001  定不下来：当新装（照常）
@@ -2215,7 +2285,7 @@ class RhythmMod:
         except Exception:  # noqa: BLE001
             pass
         if cool and self.rh.cooling(gk, now):
-            return "刚收尾（收尾冷却里）"
+            return self._cool_why(gk, now)
         if not self.rh.line_ok(gk, now):
             return f"这小时主动说够了（每小时最多 {int(self.conf('lines_per_hour'))} 句）"
         b = self._burst_block(gk, now)
@@ -2330,21 +2400,21 @@ class RhythmMod:
     def _lurk_stop(self, gk, now):
         """观望插话现在不能说的原因 / ""：关着（或不在话多档）、群聊节奏的在线一阵关着、进了在线、收尾冷却里、今天说够了、离上次不到 2 小时"""
         if not self._switch("lurk_help"):
-            return "观望插话关着"
+            return "答没人答的求助关着"
         gone = self.host.yield_reason("speak")  # （复查 S11）装了「闭嘴」类插件
         if gone:
-            return f"自己开口让路（装了 {gone}）"
+            return f"自己开口停用了（交给 {gone}）"
         if not self.rh.enabled():
             return "在线一阵关着"
         if self.rh.is_active(gk):
             return "它已经在线聊着了"
         if self.rh.cooling(gk, now):
-            return "刚收尾（收尾冷却里）"
+            return self._cool_why(gk, now)
         n, last = self._lurk_count(gk.split(":", 1)[-1], now)
         if n >= LURK_DAILY:
-            return f"这个群今天观望插话说了 {n} 次（每天最多 {LURK_DAILY} 次）"
+            return f"这个群今天答没人答的求助说了 {n} 次（每天最多 {LURK_DAILY} 次）"
         if last and now - last < LURK_GAP_MIN * 60:
-            return f"离上次观望插话不到 {int(LURK_GAP_MIN)} 分钟"
+            return f"离上次答没人答的求助不到 {int(LURK_GAP_MIN)} 分钟"
         return ""
 
     def _lurk_note(self, event, gk, uid, name, text, now, hist, names):
@@ -2375,7 +2445,8 @@ class RhythmMod:
                 continue
             self.lurk_q.pop(gk, None)
             after = [h for h in list(self.buf.get(gk) or ()) if float(h.get("ts") or 0) > float(q.get("t") or 0)]
-            why = lurk_void(q, after) or self._lurk_stop(gk, now)
+            with self._scope(gk):  # （v0.7.0）答没人答的求助跟着这个群的临时档位开
+                why = lurk_void(q, after) or self._lurk_stop(gk, now)
             if not why and (self._busy(gk, now) or gk in self.lining):
                 why = "它正在回话"
             if why:
@@ -2412,6 +2483,15 @@ class RhythmMod:
             now = time.time()
             pid = event.get_platform_id()
             gk = f"{pid}:{gid}" if gid else ""
+            with self._scope(gk or None):  # （v0.7.0）回戳跟着这个群的临时档位开
+                return self._on_poke_scoped(event, raw, sid, uid, gid, gk, pid, now)
+        except Exception as e:  # noqa: BLE001  出错就当没看见
+            logger.debug(f"{TAG} 处理戳一戳出错：{e!r}")
+            return False
+
+    def _on_poke_scoped(self, event, raw, sid, uid, gid, gk, pid, now):
+        """on_poke 的后半截（认出是戳它、这个群在用）：记下、按概率回戳"""
+        try:
             umo = event.unified_msg_origin
             is_ai = self.conf("skip_ai") and self._is_ai(uid)
             if gk:
@@ -2591,6 +2671,8 @@ class RhythmMod:
                 "turns": shown,
                 "burst": self.burst.count(gk, now),  # （B8）最近 5 分钟说了几句
                 "lurk_wait": gk in self.lurk_q,  # （B8）有个公开求助挂着、在等有没有人答
+                "hush": self.rh.is_held(gk, now),  # （v0.7.0「这一阵」）面板设了先别主动说话
+                "temp": {"quiet": "安静", "chatty": "话多"}.get(self._temp_of(gk) or "", ""),  # （v0.7.0）临时档位
             }
             if full:
                 row["raw_turns"] = turns
@@ -2686,16 +2768,16 @@ class RhythmMod:
         return ""
 
     def web_action(self, body):
-        """面板按钮：回观望（lurk）/ 清冷却（uncool）。认 ref（面板传的）也认老的 gk（「平台:群号」）"""
+        """面板按钮：这次先聊到这（lurk：回观望）/ 清冷却（uncool：清不掉面板设的「先别主动说话」）。认 ref（面板传的）也认老的 gk（「平台:群号」）"""
         body = body if isinstance(body, dict) else {}
         op, gk = str(body.get("op") or ""), str(body.get("gk") or "")
         if not gk and body.get("ref"):
             gk = self._gk_of_ref(body.get("ref"))
         if gk not in self.rh.g:
             return {"status": "error", "message": "没有这个群"}
-        if op == "lurk":
+        if op == "lurk":  # 面板按钮「这次先聊到这」（v0.7.0 改名：只结束这一次在线，不是按小时停 —— 按小时停用「这一阵」）
             self.rh.to_lurk(gk, time.time(), cool=False)
-            logger.info(f"{TAG} {self._lg(gk)} 面板里让它回观望")
+            logger.info(f"{TAG} {self._lg(gk)} 面板里点了「这次先聊到这」：回到不主动说话")
         elif op == "uncool":
             self.rh.uncool(gk)
             logger.info(f"{TAG} {self._lg(gk)} 面板里清掉收尾冷却")

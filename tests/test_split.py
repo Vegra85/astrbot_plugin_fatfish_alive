@@ -68,6 +68,10 @@ try:
 except ImportError as e:  # 旧代码
     check(False, "core/send.py 有自己分段（split_reply / trim_tail）", e)
     done()
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ 里的小工具
+import where_hook  # noqa: E402  （v0.7.0 统一做法十一.1）跟 main.py 导入时一样挂上 fishkit 的位置表（「去哪改」由它出）
+
+where_hook.hook(SC, d)
 if not hasattr(sd, "split_reply"):
     check(False, "core/send.py 有自己分段（split_reply / trim_tail）", "旧代码：没有")
     done()
@@ -270,8 +274,9 @@ check(all(k in SC.RULES for k in new_ids) and set(k for r in new_ids for k in SC
 check(not set(new_ids) & set(ids(cfg(), NEW)), "默认配置 + 新装的活人感：一条新规则都不报", ids(cfg(), NEW))
 seg = cfg(platform_settings__segmented_reply={"enable": True})
 sb = [x for x in SC.check(seg, NEW) if x["id"] == "seg_both"]
-check(sb and sb[0]["level"] == "冲突" and "关掉 AstrBot 的「分段回复」" in sb[0]["fix"] and sb[0]["where"].endswith("「启用分段回复」"),
-      "两边分段都开 → 冲突（二选一），改法写清", sb)
+check(sb and sb[0]["level"] == "提示" and "关掉 AstrBot 的「分段回复」" in sb[0]["fix"] and "二选一" in sb[0]["fix"]
+      and sb[0]["where"].endswith("「启用分段回复」"),
+      "两边分段都开 → 提示（v0.7.0 十.7：二选一，活人感已经自动停用自己的），改法写清", sb)
 check("seg_both" not in ids(seg, dict(NEW, self_split=False)) and "seg_both" not in ids(seg, OLD),
       "自己分段关着 / 老的 MODS（不带 self_split）：不报两边分段")
 check("split_tts" in ids(cfg(provider_tts_settings__enable=True), NEW)
@@ -279,11 +284,13 @@ check("split_tts" in ids(cfg(provider_tts_settings__enable=True), NEW)
       and "split_tts" not in ids(cfg(provider_tts_settings__enable=True), OLD),
       "TTS 开着（概率 > 0）→ 建议：那几轮不自己分段；概率 0 / 自己分段关着不报")
 t2 = [x for x in SC.check(cfg(t2i=True, t2i_word_threshold=30), NEW) if x["id"] == "split_t2i"]
-check(t2 and t2[0]["level"] == "建议" and "超过 50 字" in t2[0]["now"], "文转图开着 → 建议（阈值最少按 50 算，跟 AstrBot 一样）", t2)
+check(t2 and t2[0]["level"] == "提示" and "超过 50 字" in t2[0]["now"],
+      "文转图开着 → 提示（那几轮活人感自动不切，十.1；阈值最少按 50 算，跟 AstrBot 一样）", t2)
 sp = [x for x in SC.check(cfg(platform_settings__reply_prefix="【小鱼】"), NEW) if x["id"] == "split_prefix"]
 check(sp and "「【小鱼】」" in sp[0]["now"], "回复前缀填了 → 建议（前缀只会加在最后一段）", sp)
 qn = [x for x in SC.check(cfg(), dict(NEW, quote_mode="smart")) if x["id"] == "quote_noop"]
-check(qn and qn[0]["level"] == "建议" and "需要时才引用" in qn[0]["fix"] and "显示全部分组和高级项" in qn[0]["fix"],
+check(qn and qn[0]["level"] == "建议" and "需要时才引用" in qn[0]["fix"] and "「还要调别的」选「分段和引用」" in qn[0]["where"]
+      and qn[0]["ref"] == "plugin:send.quote_mode",
       "smart + AstrBot 引用回复关着 → 建议「活人感的引用现在不起作用」，改成「需要时才引用」", qn)
 check("quote_noop" not in ids(cfg(platform_settings__reply_with_quote=True), dict(NEW, quote_mode="smart"))
       and "quote_noop" not in ids(cfg(), NEW) and "quote_noop" not in ids(cfg(), OLD)

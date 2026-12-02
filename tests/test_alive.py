@@ -45,19 +45,21 @@ def star(name, root=None, display=None, activated=True, config=None):
 
 # ═══════════════ 1 配置说明 ═══════════════
 print("[1 配置说明]")
+# （v0.7.0 统一做法十.3）alive 后面多了「还要调别的」（show_section：下拉框，不是分组）
+GROUPS = {g: v for g, v in SCHEMA.items() if g != "show_section"}
 check(
-    list(SCHEMA) == ["alive", "gather", "rhythm", "budget", "guard", "send", "compat"],
-    "七个分组：总开关 / 攒一攒 / 群聊节奏 / 省 token / 兜底 / 发消息（v0.2.0）/ 兼容",
+    list(SCHEMA) == ["alive", "show_section", "gather", "rhythm", "budget", "guard", "send", "compat"],
+    "七个分组：总开关 / 等他说完再回 / 接话和插话 / 花钱和上限 / 发出去前检查 / 分段和引用 / 跟别的插件一起装；alive 后面是「还要调别的」",
     list(SCHEMA),
 )
 miss = [
     (g, k)
-    for g, v in SCHEMA.items()
+    for g, v in GROUPS.items()
     for k, i in v["items"].items()
     if not i.get("description") or not i.get("hint")
 ]
-check(not miss, "每一项都有中文说明和提示", miss[:5])
-check(all(v.get("type") == "object" for v in SCHEMA.values()), "分组都是 object")
+check(not miss and SCHEMA["show_section"].get("description") and SCHEMA["show_section"].get("hint"), "每一项都有中文说明和提示", miss[:5])
+check(all(v.get("type") == "object" for v in GROUPS.values()), "分组都是 object")
 check(SCHEMA["guard"]["items"]["strip_ai_tone"]["default"] is False, "去 AI 腔默认关")
 check(
     (SCHEMA["guard"]["items"].get("strip_draft") or {}).get("default") is True,
@@ -227,7 +229,7 @@ olds_cfg = {
     "astrbot_plugin_fatfish_budget": {"half_usd": 0.8},
 }
 defaults = {
-    g: {k: i.get("default") for k, i in v["items"].items()} for g, v in SCHEMA.items()
+    g: {k: i.get("default") for k, i in v["items"].items()} for g, v in GROUPS.items()
 }
 cfg = json.loads(json.dumps(defaults))
 moved = stt.migrate_config(cfg, olds_cfg, SCHEMA)
@@ -399,7 +401,7 @@ check(
 )
 check(
     compat.scope_text(("gather", "rhythm", "budget"))
-    == "攒一攒、群聊节奏、省 token 的拦截",
+    == "等他说完再回、群聊节奏、省 token 的拦截",
     "日志 / 面板里写让了哪几块",
 )
 
@@ -1032,13 +1034,14 @@ check(
     [x for x in need if not (d / x).is_file()],
 )
 html = (d / "views" / "panel" / "index.html").read_text(encoding="utf-8")
+# （v0.7.0 统一做法十.2）面板换成共用外壳 fishkit_panel.js：只剩「总览」一页，各块是折叠块
 check(
-    all(x in html for x in ("总览", "攒一攒", "群聊节奏", "省 token", "兜底", "让路", "o-g-draft")),
-    "面板：总览 + 三个标签 + 兜底 + 让路情况",
+    all(x in html for x in ("FishPanel.mount(", "等他说完再回", "接话和插话", "省 token", "发出去前检查", "跟同类插件一起装", "去草稿")),
+    "面板：最近没回的 + 等他说完再回 / 接话和插话 / 省 token / 发出去前检查 / 各块现在 · 跟同类插件一起装（折叠块）",
 )
 check(
-    "发消息" in html and "o-s-braked" in html,
-    "面板总览里有「发消息」（打字节奏 / 刹车 / 引用，v0.2.0）",
+    "分段和引用" in html and "打字刹车：没发完就停的" in html,
+    "面板里有「分段和引用」（打字节奏 / 刹车 / 引用，v0.2.0 的「发消息」）",
 )
 check("tests/ export-ignore" in (d / ".gitattributes").read_text(encoding="utf-8"), "v0.5.1：市场下载包不带测试（.gitattributes export-ignore）")
 _ga = (d / ".gitattributes").read_text(encoding="utf-8")
@@ -1046,16 +1049,21 @@ check(all(x in _ga for x in ("tests/ export-ignore", ".github/ export-ignore", "
       "v0.6.0：市场下载包也不带 CI 和 README 截图（.github/、docs/ export-ignore）")
 main_src = (d / "main.py").read_text(encoding="utf-8")
 CHG = (d / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## ")
+# （v0.7.0 统一做法十.5）CHANGELOG 只留最近 3 版，更早的在 docs/CHANGELOG_更早.md
+CHG_OLD = (d / "docs" / "CHANGELOG_更早.md").read_text(encoding="utf-8").split("\n## ")
 _old = ["v0.5.3（2026-11-16）", "v0.5.2（2026-11-09）", "v0.5.1（2026-11-09）", "v0.5.0（2026-11-08）", "v0.4.3（2026-11-08）",
         "v0.4.2（2026-11-08）"]
 _heads = [c.split("\n", 1)[0] for c in CHG[1:]]
+_old_heads = [c.split("\n", 1)[0] for c in CHG_OLD[1:]]
 check(
     bool(META_VER)
     and f'VERSION = "{META_VER}"' in main_src
     and bool(re.match(rf"v{re.escape(META_VER)}（\d{{4}}-\d{{2}}-\d{{2}}）$", _heads[0] if _heads else ""))
-    and all(h in _heads for h in _old),
-    f"版本号三处一致：metadata.yaml / main.py VERSION / CHANGELOG 第一节都是 {META_VER}（v0.5.3～v0.4.2 那几节还在）",
-    _heads[:3],
+    and len(_heads) == 3 and all(h in _old_heads for h in _old)
+    and "docs/CHANGELOG_更早.md" in CHG[-1].strip().splitlines()[-1],
+    f"版本号三处一致：metadata.yaml / main.py VERSION / CHANGELOG 第一节都是 {META_VER}；CHANGELOG 只留最近 3 版，"
+    "v0.5.3～v0.4.2 那几节挪到 docs/CHANGELOG_更早.md，末行指过去",
+    (_heads[:4], _old_heads[:3]),
 )
 # （v0.6.0 统一做法四.1 / 六.3）i18n：四个语言文件；面板标题两套键（4.29.4 插件卡片读 pages.，4.30 先读 views.）
 _i18n = d / ".astrbot-plugin" / "i18n"
@@ -1100,19 +1108,18 @@ check(
     "main.py：省 token 的拦截会让路；通知（正在输入）交给攒一攒；防伪造在回话请求的最后一步（群聊上下文加进来以后）",
 )
 check(
-    "o-yield-now" in html
-    and "angel_heart" in html
-    and "g-n-tail" in html
-    and "g-n-typing" in html,
-    "面板：让路写明让了哪几块；攒一攒多了「尾巴含糊」「他还在输入」",
+    "renderModules" in html
+    and "停用了" in html
+    and "话像没说完" in html
+    and "他还在输入" in html,
+    "面板：跟同类插件一起装时写明停用了哪几块；等他说完再回里有「话像没说完」「他还在输入」",
 )
 check(
-    "o-s-halted" in html
-    and "g-n-recall" in html
-    and "r-it-recent" in html
-    and "renderInner" in html
-    and "接话打分" in html,
-    "面板（v0.4.0）：总览有「撤回 / 算了：叫停几轮」、攒一攒有「他撤回了」、群聊节奏有「接话打分」（最近几次的 8 条分和理由）",
+    "叫停几轮" in html
+    and "他撤回了" in html
+    and "d:inner" in html
+    and "接话打分（实验功能" in html,
+    "面板（v0.4.0）：分段和引用有「撤回 / 算了：叫停几轮」、等他说完再回有「他撤回了」；接话打分（实验功能）收进「排查用」，默认不显示",
 )
 sm = (d / "modules" / "send_mod.py").read_text(encoding="utf-8")
 rm = (d / "modules" / "rhythm_mod.py").read_text(encoding="utf-8")
